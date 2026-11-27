@@ -17,6 +17,7 @@ type Runtime = string
 
 const (
 	FluidSynth = "fluidsynth"
+	Direct     = "direct" // no runtime: send straight to a hardware port
 )
 
 const (
@@ -35,6 +36,7 @@ type MainConfig struct {
 	DefaultTrack string  `toml:"default-track"`
 }
 type DriverConfig struct {
+	PortName   string   `toml:"port-name"` // direct: out port name (substring match)
 	Audio      string   `toml:"audio-driver"`
 	MIDI       string   `toml:"midi-driver"`
 	SoundFonts []string `toml:"sound-fonts"`
@@ -58,14 +60,25 @@ type Config struct {
 	HttpConfig HttpConfig   `toml:"http"`
 }
 
-// starts the runtime and waits for its out port; call stop() on shutdown
+// starts the runtime (if any) and waits for its out port; call stop() on shutdown
 func (c *Config) LaunchDriverRuntime() (out drivers.Out, stop func() error, err error) {
 	dc := c.Driver
 	var cmd *exec.Cmd
+	var port string
 	switch c.Main.Runtime {
+	case Direct:
+		if dc.PortName == "" {
+			return nil, nil, fmt.Errorf("%w: runtime %q requires driver.port", ErrConfigValidation, Direct)
+		}
+		// wait anyway: the device may be switched on after we start
+		if out, err = awaitOutPort(dc.PortName, nil); err != nil {
+			return nil, nil, err
+		}
+		return out, func() error { return nil }, nil
 	case FluidSynth:
+		port = "fluidsynth"
 		args := append(
-			[]string{"-q", "-p", "fluidsynth", "-a", dc.Audio, "-m", dc.MIDI},
+			[]string{"-q", "-p", port, "-a", dc.Audio, "-m", dc.MIDI},
 			dc.SoundFonts...,
 		)
 		cmd = exec.Command("fluidsynth", args...)
@@ -98,20 +111,28 @@ func (c *Config) LaunchDriverRuntime() (out drivers.Out, stop func() error, err 
 		}
 	})
 
-	// the runtime registers its port asynchronously after launch
+	if out, err = awaitOutPort(port, exited); err != nil {
+		_ = stop()
+		return nil, nil, err
+	}
+	return out, stop, nil
+}
+
+// ports register asynchronously; exited (nil if no process) quits early
+func awaitOutPort(name string, exited <-chan error) (drivers.Out, error) {
 	deadline := time.Now().Add(runtimePortTimeout)
 	for {
-		if out, err = midi.FindOutPort(c.Main.Runtime); err == nil {
-			return out, stop, nil
+		out, err := midi.FindOutPort(name)
+		if err == nil {
+			return out, nil
 		}
 		select {
 		case werr := <-exited:
-			return nil, nil, fmt.Errorf("%w: exited before opening port: %v", ErrLoadingRuntime, werr)
+			return nil, fmt.Errorf("%w: exited before opening port: %v", ErrLoadingRuntime, werr)
 		default:
 		}
 		if time.Now().After(deadline) {
-			_ = stop()
-			return nil, nil, fmt.Errorf("%w: no out port '%s': %w", ErrLoadingRuntime, c.Main.Runtime, err)
+			return nil, fmt.Errorf("%w: no out port %q: %w", ErrLoadingRuntime, name, err)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

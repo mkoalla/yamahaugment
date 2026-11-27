@@ -1,5 +1,6 @@
 [main]
-runtime = "fluidsynth"      # midi bridge
+runtime = "direct"          # midi bridge
+port-name = ""              # used by Direct
 default-track = "track.mid"
 
 [driver]

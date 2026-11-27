@@ -100,9 +100,14 @@ func (c *Channel) HaltNotesNow() error {
 	}
 	var errs []error
 	for ch := range uint8(16) { // all driver channels
+		// pedals first: notes released under a held sustain keep ringing.
+		// 121 covers them, explicit 64/66 for devices that ignore 121
 		errs = append(errs,
-			out.Send(midi.ControlChange(ch, midi.AllSoundOff, 0)),
+			out.Send(midi.ControlChange(ch, midi.AllControllersOff, 0)),
+			out.Send(midi.ControlChange(ch, midi.HoldPedalSwitch, 0)),
+			out.Send(midi.ControlChange(ch, midi.SustenutoPedalSwitch, 0)),
 			out.Send(midi.ControlChange(ch, midi.AllNotesOff, 0)),
+			out.Send(midi.ControlChange(ch, midi.AllSoundOff, 0)),
 		)
 	}
 	return errors.Join(errs...)
