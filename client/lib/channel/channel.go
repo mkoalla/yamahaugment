@@ -240,8 +240,19 @@ func play(evs *events, out drivers.Out, stop <-chan struct{}, offset time.Durati
 		defer runtime.UnlockOSThread()
 	}
 
+	paced, _ := out.(*PacedOut)
 	timer := time.NewTimer(0)
 	defer timer.Stop()
+	// false if stopped first
+	sleepUntil := func(t time.Time) bool {
+		timer.Reset(time.Until(t))
+		select {
+		case <-stop:
+			return false
+		case <-timer.C:
+			return true
+		}
+	}
 	start := time.Now().Add(-offset)
 	for i := range evs.len() {
 		at, data := evs.time(i), evs.msg(i)
@@ -254,11 +265,20 @@ func play(evs *events, out drivers.Out, stop <-chan struct{}, offset time.Durati
 			}
 			continue
 		}
-		timer.Reset(time.Until(start.Add(at)))
-		select {
-		case <-stop:
+		if !sleepUntil(start.Add(at)) {
 			return nil
-		case <-timer.C:
+		}
+		if paced != nil {
+			wait, skip := paced.admit(data)
+			if skip {
+				continue
+			}
+			if wait > 0 { // shift the song clock so its rhythm survives the hold
+				start = start.Add(wait)
+				if !sleepUntil(start.Add(at)) {
+					return nil
+				}
+			}
 		}
 		if err := out.Send(data); err != nil {
 			return err

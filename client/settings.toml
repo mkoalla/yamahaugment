@@ -3,7 +3,10 @@ runtime = "direct"          # midi bridge
 default-track = "track.mid"
 
 [driver]
-port-name = "Digital Piano"
+port-name = "Digital Piano" # used on direct runtime
+max-bytes-per-sec = 2500    # device intake rate (estimate)
+overload = "wait"           # full buffer (delay): wait (hold the song) | drop (skip note-ons) | warn (log only)
+max-backlog-ms = 20         # how late an event may be before overload applies
 audio-driver = "alsa"
 midi-driver = "alsa_seq"
 sound-fonts = ["/usr/share/soundfonts/FluidR3_GM.sf2"]

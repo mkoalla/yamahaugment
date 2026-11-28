@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+	"yamaclient/lib/channel"
 
 	"github.com/BurntSushi/toml"
 	"gitlab.com/gomidi/midi/v2"
@@ -40,7 +41,27 @@ type DriverConfig struct {
 	Audio      string   `toml:"audio-driver"`
 	MIDI       string   `toml:"midi-driver"`
 	SoundFonts []string `toml:"sound-fonts"`
+
+	// pacing for devices slower than the stream (see channel.PacedOut)
+	MaxBytesPerSec uint   `toml:"max-bytes-per-sec"` // 0 = unlimited
+	Overload       string `toml:"overload"`          // wait (default) | drop | warn
+	MaxBacklogMs   *uint  `toml:"max-backlog-ms"`    // default 20
 }
+
+const defaultMaxBacklog = 20 * time.Millisecond
+
+func (dc DriverConfig) Pace() (channel.PaceConfig, error) {
+	mode, err := channel.ParseOverload(dc.Overload)
+	if err != nil {
+		return channel.PaceConfig{}, fmt.Errorf("%w: driver.overload: %w", ErrConfigValidation, err)
+	}
+	backlog := defaultMaxBacklog
+	if dc.MaxBacklogMs != nil {
+		backlog = time.Duration(*dc.MaxBacklogMs) * time.Millisecond
+	}
+	return channel.PaceConfig{BytesPerSec: dc.MaxBytesPerSec, MaxBacklog: backlog, Overload: mode}, nil
+}
+
 type NodeConfig struct {
 	Port      uint `toml:"port"`
 	QueueSize uint `toml:"queue-size"`
@@ -146,6 +167,9 @@ func Decode(path string, conf *Config) (toml.MetaData, error) {
 	}
 	if conf.HttpConfig.QueueSize == 0 || conf.HttpConfig.SongCache == 0 {
 		return md, fmt.Errorf("%w: queue and cache must be at least 1", ErrConfigValidation)
+	}
+	if _, err := conf.Driver.Pace(); err != nil {
+		return md, err
 	}
 	return md, nil
 }
