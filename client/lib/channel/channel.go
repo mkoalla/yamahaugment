@@ -5,20 +5,19 @@ import (
 	"fmt"
 	"io"
 	"runtime"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	compiled_drv "yamaclient/drivers"
 	"yamaclient/lib"
-	"yamaclient/lib/api"
 
 	"gitlab.com/gomidi/midi/v2"
 	"gitlab.com/gomidi/midi/v2/drivers"
 	"gitlab.com/gomidi/midi/v2/smf"
 )
 
-type SourceType = api.SourceType
+type SourceType = lib.SourceType
 
 var (
 	ErrLoadPlaying          = errors.New("attempt to load new content while existing")
@@ -40,13 +39,14 @@ type Content struct {
 type Channel struct {
 	driver  *drivers.Out
 	content Content
-	reader  *smf.TracksReader
+	events  *events
 	mx      sync.RWMutex
 	playing bool
 	loaded  bool
 	epoch   atomic.Uint64
 	done    chan error
 	stop    chan struct{} // closed by Stop(); one per GetPlayer() handle
+	exited  chan struct{} // closed when the running handle returns
 }
 
 func New(d *drivers.Out) *Channel {
@@ -73,10 +73,11 @@ func (c *Channel) IsPlaying() bool {
 	return c.playing
 }
 
+// blocks until a running handle has returned, so nothing is sent after Stop()
 func (c *Channel) Stop() {
 	c.mx.Lock()
-	defer c.mx.Unlock()
 	if !c.loaded {
+		c.mx.Unlock()
 		return
 	}
 	// don't rely on reader.StopPlaying(): smf sets isPlaying late
@@ -85,6 +86,21 @@ func (c *Channel) Stop() {
 		c.stop = nil
 	}
 	c.playing = false
+	exited := c.exited
+	c.mx.Unlock()
+	if exited != nil {
+		<-exited
+	}
+}
+
+// time of the last playable event; 0 if not loaded
+func (c *Channel) Duration() time.Duration {
+	c.mx.RLock()
+	defer c.mx.RUnlock()
+	if !c.loaded {
+		return 0
+	}
+	return c.events.duration()
 }
 
 // stop note echo
@@ -117,11 +133,11 @@ func (c *Channel) HaltNotesNow() error {
 func (c *Channel) setReader(data *Content) error {
 	var rd *smf.TracksReader
 	switch data.Source {
-	case api.None:
+	case lib.None:
 		return ErrNoContentLoaded
-	case api.ContentFile:
+	case lib.ContentFile:
 		rd = smf.ReadTracks(fmt.Sprintf("data/%s", data.Data), data.Tracks...)
-	case api.ContentDirect:
+	case lib.ContentDirect:
 		rd = smf.ReadTracksFrom((data.Data).(io.Reader), data.Tracks...)
 	default:
 		return fmt.Errorf("%w: %d", ErrUnknownContentSource, data.Source)
@@ -129,7 +145,11 @@ func (c *Channel) setReader(data *Content) error {
 	if rd.Error() != nil {
 		return rd.Error()
 	}
-	c.reader = rd
+	evs, err := newEvents(rd)
+	if err != nil {
+		return err
+	}
+	c.events = evs
 	c.loaded = true
 	return nil
 }
@@ -152,77 +172,95 @@ func (c *Channel) Load(data Content, lazy bool) error {
 	return nil
 }
 
-func (c *Channel) ForEach(fn func(smf.TrackEvent)) error {
-	c.mx.RLock()
-	defer c.mx.RUnlock()
-	//
-	if c.reader == nil {
-		return ErrNoContentLoaded
-	}
-	return c.reader.Do(fn).Error()
-}
-func (c *Channel) Error() error {
-	c.mx.Lock()
-	defer c.mx.Unlock()
-	if !c.loaded {
-		return nil
-	}
-	return c.reader.Error()
-}
-
 // caller should have locked
-func (c *Channel) getPlayerHandle() func() error {
-	rd := c.reader
+func (c *Channel) getPlayerHandle(offset time.Duration) func() error {
+	evs := c.events
 	out := c.driver
-	epoch := c.epoch.Load()
+	epoch := c.epoch.Add(1) // newer handles expire this one
 	done := c.done
 	stop := make(chan struct{})
 	c.stop = stop
+	var used atomic.Bool
 	return func() error {
-		if !c.epoch.CompareAndSwap(epoch, epoch+1) {
+		if !used.CompareAndSwap(false, true) {
 			return ErrHandleExpired
 		}
-		err := play(rd, *out, stop)
+		c.mx.Lock()
+		if c.epoch.Load() != epoch {
+			c.mx.Unlock()
+			return ErrHandleExpired
+		}
+		select {
+		case <-stop: // stopped before it started
+			c.mx.Unlock()
+			return nil
+		default:
+		}
+		exited := make(chan struct{})
+		c.exited = exited
+		c.mx.Unlock()
+
+		err := play(evs, *out, stop, offset)
+
+		c.mx.Lock()
+		if c.stop == stop { // ran to the end without Stop()
+			c.stop = nil
+			c.playing = false
+		}
+		c.mx.Unlock()
+		close(exited)
 		lib.Drain(done, err)
 		return err
 	}
 }
 
-type playEvent struct {
-	at   time.Duration
-	data []byte
+// note on/off and poly aftertouch; skipped when seeking past them
+func isNoteEvent(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	switch data[0] & 0xF0 {
+	case 0x80, 0x90, 0xA0:
+		return true
+	}
+	return false
 }
 
-// mirrors smf.TracksReader.Play, but properly cancellable
-func play(rd *smf.TracksReader, out drivers.Out, stop <-chan struct{}) error {
-	if err := rd.Error(); err != nil {
-		return err
-	}
+// mirrors smf.TracksReader.Play, but properly cancellable. starts at offset:
+// earlier non-note events (program, CC, pitch bend...) are sent at once so the
+// device state matches the seek point; earlier notes are dropped
+func play(evs *events, out drivers.Out, stop <-chan struct{}, offset time.Duration) error {
 	if err := out.Open(); err != nil {
 		return err
 	}
-	var evs []playEvent
-	rd.Do(func(te smf.TrackEvent) {
-		if te.Message.IsPlayable() {
-			evs = append(evs, playEvent{time.Duration(te.AbsMicroSeconds) * time.Microsecond, te.Message})
-		}
-	})
-	sort.SliceStable(evs, func(i, j int) bool { return evs[i].at < evs[j].at })
 
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
+	// const -> compiler can remove at build time
+	if compiled_drv.LockThread {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+	}
 
 	timer := time.NewTimer(0)
 	defer timer.Stop()
-	start := time.Now()
-	for _, ev := range evs {
-		timer.Reset(time.Until(start.Add(ev.at)))
+	start := time.Now().Add(-offset)
+	for i := range evs.len() {
+		at, data := evs.time(i), evs.msg(i)
+		if at < offset {
+			if isNoteEvent(data) {
+				continue
+			}
+			if err := out.Send(data); err != nil {
+				return err
+			}
+			continue
+		}
+		timer.Reset(time.Until(start.Add(at)))
 		select {
 		case <-stop:
 			return nil
 		case <-timer.C:
 		}
-		if err := out.Send(ev.data); err != nil {
+		if err := out.Send(data); err != nil {
 			return err
 		}
 	}
@@ -230,6 +268,11 @@ func play(rd *smf.TracksReader, out drivers.Out, stop <-chan struct{}) error {
 }
 
 func (c *Channel) GetPlayer() (func() error, error) {
+	return c.GetPlayerAt(0)
+}
+
+// handle starts playback offset into the content
+func (c *Channel) GetPlayerAt(offset time.Duration) (func() error, error) {
 	if c.IsPlaying() {
 		return nil, ErrAlreadyPlaying
 	}
@@ -248,7 +291,7 @@ func (c *Channel) GetPlayer() (func() error, error) {
 	}
 
 	c.playing = true
-	handle := c.getPlayerHandle()
+	handle := c.getPlayerHandle(offset)
 	unlock()
 	return handle, nil
 }
