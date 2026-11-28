@@ -64,19 +64,17 @@ func (c *channelCache) Pop() (int, bool) {
 	return idx, true
 }
 
-func chanStop(c *channel.Channel) {
-	c.Stop()
-	_ = c.HaltNotesNow()
-}
-
-// Stops curSong if it was reused
+// returned channel is stopped (no MIDI sent). silencing whatever was audible is
+// the caller's job: halting every cached channel here sent 10x HaltNotesNow, a
+// backlog real devices drain at MIDI baud (~660ms on a P-105), swallowing the
+// first notes of the song
 func (c *channelCache) Load(song api.Song) (*channel.Channel, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.ForEach(chanStop)
 	if idx, ok := c.lru.Get(song); ok {
 		ch := c.channels[idx]
+		ch.Stop()
 		return ch, nil
 	}
 	c.lru.Remove(song) // drop a stale/expired entry @ this key so its slot isn't leaked

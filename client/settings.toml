@@ -1,9 +1,9 @@
 [main]
 runtime = "direct"          # midi bridge
-port-name = ""              # used by Direct
 default-track = "track.mid"
 
 [driver]
+port-name = "Digital Piano"
 audio-driver = "alsa"
 midi-driver = "alsa_seq"
 sound-fonts = ["/usr/share/soundfonts/FluidR3_GM.sf2"]

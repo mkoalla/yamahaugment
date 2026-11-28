@@ -20,6 +20,7 @@ var driver *drivers.Out
 var stopRuntime func() error
 
 func init() {
+	printPorts()
 	log.Println("Load Settings")
 	if _, err := settings.Decode("settings.toml", &config); err != nil {
 		log.Fatal(err)
@@ -31,7 +32,6 @@ func init() {
 	}
 	stopRuntime = stop
 	driver = &out
-	printPorts()
 	log.Println("Ready")
 }
 
