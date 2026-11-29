@@ -1,10 +1,15 @@
-.PHONY : dev-client client-init
-.DEFAULT_GOAL := dev-client # -> just make
+.PHONY : dev-node node-init
+.DEFAULT_GOAL := dev-node # -> just make
 
-client-init:
-	@mkdir -p client-data && \
-		ln -srf client-data client/data && \
-		touch client/settings.toml
+# node-data/songs:  the file store (uploads, imports)
+# node-data/manual: drop files here; imported into songs/ at startup
+# ln -n: replace the existing node/data link instead of following it and
+# creating node-data/node-data -> . inside the target (a loop)
+node-init:
+	@mkdir -p node-data/songs node-data/manual && \
+		{ [ ! -L node-data/node-data ] || rm node-data/node-data; } && \
+		ln -srfn node-data node/data && \
+		touch node/settings.toml
 
-dev-client: client-init
-	@make -C client/ dev
+dev-node: node-init
+	@make -C node/ dev

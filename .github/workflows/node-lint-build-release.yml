@@ -3,12 +3,12 @@ name: lint, build, release linux binary
 on:
   push:
     branches: [main]
-    tags: [client-v*]
+    tags: [node-v*]
 
 env:
   TARGET_PLATFORM: linux-amd64
-  BIN_NAME: client-linux-amd64
-  GO_DIR: client
+  BIN_NAME: yamanode-linux-amd64
+  GO_DIR: node
 
 jobs:
   lint:
@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        # each picks a different file in client/drivers (rtmidi vs midicat)
+        # each picks a different file in node/drivers (rtmidi vs midicat)
         cgo: ["0", "1"]
     env:
       CGO_ENABLED: ${{ matrix.cgo }}
@@ -37,7 +37,7 @@ jobs:
           working-directory: ${{ env.GO_DIR }}
 
   build:
-    if: startsWith(github.ref, 'refs/tags/client-v')
+    if: startsWith(github.ref, 'refs/tags/node-v')
 
     needs: lint
     runs-on: ubuntu-latest
@@ -60,10 +60,10 @@ jobs:
           GOOS: linux
           CGO_ENABLED: 0
           GOARCH: amd64
-        run: go build -o main -ldflags "-X 'yamaclient/lib/info/version.version=${{ github.ref_name }}' -X 'yamaclient/lib/info/version.source=https://api.github.com/repos/mkoalla/yamahaugment/releases'"
+        run: go build -o yamanode -ldflags "-X 'yamanode/lib/info/version.version=${{ github.ref_name }}' -X 'yamanode/lib/info/version.source=https://api.github.com/repos/mkoalla/yamahaugment/releases'"
 
       - name: compress
-        run: tar -czvf ${{ env.BIN_NAME }}-${{ github.ref_name }}.tar.gz -C ${{ env.GO_DIR }} main
+        run: tar -czvf ${{ env.BIN_NAME }}-${{ github.ref_name }}.tar.gz -C ${{ env.GO_DIR }} yamanode
 
       - name: provide build artifact
         uses: actions/upload-artifact@v4

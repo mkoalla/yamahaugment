@@ -2,13 +2,17 @@ package v1
 
 import (
 	"container/list"
+	"context"
+	"fmt"
+	"log"
 	"sync"
 	"sync/atomic"
 	"time"
-	"yamaclient/lib"
-	"yamaclient/lib/api"
-	"yamaclient/lib/channel"
-	"yamaclient/lib/settings"
+	"yamanode/lib"
+	"yamanode/lib/api"
+	"yamanode/lib/channel"
+	"yamanode/lib/settings"
+	"yamanode/lib/store"
 
 	"github.com/go-chi/chi/v5"
 	"gitlab.com/gomidi/midi/v2/drivers"
@@ -25,9 +29,26 @@ type Handler struct {
 	qsubscribe chan struct{} // 1-slot level signal, never replaced; doesnt return element (subs compete to pop)
 	channels   *channelCache
 	worker     *queueWorker
+	files      store.Store
 }
 
-func NewHandler(driver *drivers.Out, config settings.HttpConfig) *Handler {
+// relative to the working directory, like every other data path
+const (
+	songsDir  = "data/songs"  // the file store
+	manualDir = "data/manual" // drop folder, imported into songsDir at startup
+)
+
+func NewHandler(driver *drivers.Out, config settings.HttpConfig) (*Handler, error) {
+	files, err := store.NewDisk(songsDir, channel.MIDIFormat, 0) // size limit is per route (uploads)
+	if err != nil {
+		return nil, fmt.Errorf("file store: %w", err)
+	}
+	if n, failed, err := store.Import(context.Background(), files, manualDir); err != nil {
+		return nil, fmt.Errorf("importing %s: %w", manualDir, err)
+	} else if n+failed > 0 {
+		log.Printf("store: imported %d file(s) from %s, %d left in place", n, manualDir, failed)
+	}
+
 	cacheSize := config.SongCache
 	chs := make([]*channel.Channel, 0, cacheSize)
 	for range cacheSize {
@@ -40,7 +61,8 @@ func NewHandler(driver *drivers.Out, config settings.HttpConfig) *Handler {
 		config:     config,
 		channels:   newChannelCache(chs, ttl),
 		qsubscribe: make(chan struct{}, 1),
-	}
+		files:      files,
+	}, nil
 }
 
 // fires once per batch of pushes since the last receive; a push made while

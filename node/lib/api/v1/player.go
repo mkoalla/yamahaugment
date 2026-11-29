@@ -9,9 +9,9 @@ import (
 	"net/http"
 	"sync/atomic"
 	"time"
-	"yamaclient/lib"
-	"yamaclient/lib/api"
-	"yamaclient/lib/channel"
+	"yamanode/lib"
+	"yamanode/lib/api"
+	"yamanode/lib/channel"
 )
 
 type Active struct {

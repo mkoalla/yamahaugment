@@ -4,13 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	compiled_drv "yamaclient/drivers"
-	"yamaclient/lib"
+	compiled_drv "yamanode/drivers"
+	"yamanode/lib"
 
 	"gitlab.com/gomidi/midi/v2"
 	"gitlab.com/gomidi/midi/v2/drivers"
@@ -116,9 +117,14 @@ func (c *Channel) HaltNotesNow() error {
 	}
 	var errs []error
 	for ch := range uint8(16) { // all driver channels
+		// pedals first: notes released under a held sustain keep ringing.
+		// 121 covers them, explicit 64/66 for devices that ignore 121
 		errs = append(errs,
-			out.Send(midi.ControlChange(ch, midi.AllSoundOff, 0)),
+			out.Send(midi.ControlChange(ch, midi.AllControllersOff, 0)),
+			out.Send(midi.ControlChange(ch, midi.HoldPedalSwitch, 0)),
+			out.Send(midi.ControlChange(ch, midi.SustenutoPedalSwitch, 0)),
 			out.Send(midi.ControlChange(ch, midi.AllNotesOff, 0)),
+			out.Send(midi.ControlChange(ch, midi.AllSoundOff, 0)),
 		)
 	}
 	return errors.Join(errs...)
@@ -140,9 +146,13 @@ func (c *Channel) setReader(data *Content) error {
 	if rd.Error() != nil {
 		return rd.Error()
 	}
-	evs, err := newEvents(rd)
+	evs, trim, err := newEvents(rd)
 	if err != nil {
 		return err
+	}
+	if trim.n > 0 {
+		log.Printf("channel: %s: ignored %d stray non-note events after the music ends (latest at %v; damaged file?)",
+			data.Name, trim.n, trim.last.Round(time.Second))
 	}
 	c.events = evs
 	c.loaded = true
@@ -235,9 +245,28 @@ func play(evs *events, out drivers.Out, stop <-chan struct{}, offset time.Durati
 		defer runtime.UnlockOSThread()
 	}
 
+	dev, _ := out.(*Device)
 	timer := time.NewTimer(0)
 	defer timer.Stop()
+	// false if stopped first
+	sleepUntil := func(t time.Time) bool {
+		timer.Reset(time.Until(t))
+		select {
+		case <-stop:
+			return false
+		case <-timer.C:
+			return true
+		}
+	}
 	start := time.Now().Add(-offset)
+	// only from the top: resume/seek replay the song's own setup before offset
+	if dev != nil && offset == 0 {
+		settle, err := dev.reset()
+		if err != nil {
+			return err
+		}
+		start = start.Add(settle)
+	}
 	for i := range evs.len() {
 		at, data := evs.time(i), evs.msg(i)
 		if at < offset {
@@ -249,11 +278,20 @@ func play(evs *events, out drivers.Out, stop <-chan struct{}, offset time.Durati
 			}
 			continue
 		}
-		timer.Reset(time.Until(start.Add(at)))
-		select {
-		case <-stop:
+		if !sleepUntil(start.Add(at)) {
 			return nil
-		case <-timer.C:
+		}
+		if dev != nil {
+			wait, skip := dev.admit(data)
+			if skip {
+				continue
+			}
+			if wait > 0 { // shift the song clock so its rhythm survives the hold
+				start = start.Add(wait)
+				if !sleepUntil(start.Add(at)) {
+					return nil
+				}
+			}
 		}
 		if err := out.Send(data); err != nil {
 			return err

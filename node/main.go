@@ -4,11 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	compiled_drv "yamaclient/drivers"
-	"yamaclient/lib"
-	"yamaclient/lib/channel"
-	"yamaclient/lib/node"
-	"yamaclient/lib/settings"
+	compiled_drv "yamanode/drivers"
+	"yamanode/lib"
+	"yamanode/lib/channel"
+	"yamanode/lib/node"
+	"yamanode/lib/settings"
 
 	"gitlab.com/gomidi/midi/v2"
 
@@ -20,6 +20,7 @@ var driver *drivers.Out
 var stopRuntime func() error
 
 func init() {
+	printPorts()
 	log.Println("Load Settings")
 	if _, err := settings.Decode("settings.toml", &config); err != nil {
 		log.Fatal(err)
@@ -30,8 +31,10 @@ func init() {
 		log.Fatal(err)
 	}
 	stopRuntime = stop
+	dev, _ := config.Driver.Device() // validated by Decode
+	log.Printf("MIDI device: %s", dev)
+	out = channel.NewDevice(out, dev)
 	driver = &out
-	printPorts()
 	log.Println("Ready")
 }
 
@@ -73,6 +76,9 @@ func main() {
 	defer midi.CloseDriver()
 	defer stopRuntime() //nolint
 
-	node := node.New(driver, config.HttpConfig)
+	node, err := node.New(driver, config.HttpConfig)
+	if err != nil {
+		log.Fatal(err)
+	}
 	node.Start()
 }

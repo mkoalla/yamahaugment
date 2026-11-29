@@ -1,0 +1,294 @@
+package channel
+
+import (
+	"fmt"
+	"log"
+	"sync"
+	"time"
+
+	"gitlab.com/gomidi/midi/v2/drivers"
+)
+
+// what playback does once a Device's estimated backlog passes MaxBacklog
+type Overload uint8
+
+const (
+	OverloadWait Overload = iota // hold the song back until the device catches up
+	OverloadDrop                 // skip note-ons while behind; never offs/CCs
+	OverloadWarn                 // send anyway, only log
+)
+
+func (o Overload) String() string {
+	switch o {
+	case OverloadWait:
+		return "wait"
+	case OverloadDrop:
+		return "drop"
+	case OverloadWarn:
+		return "warn"
+	default:
+		return "unknown"
+	}
+}
+
+func ParseOverload(s string) (Overload, error) {
+	switch s {
+	case "", "wait":
+		return OverloadWait, nil
+	case "drop":
+		return OverloadDrop, nil
+	case "warn":
+		return OverloadWarn, nil
+	}
+	return 0, fmt.Errorf("unknown overload mode %q (want wait, drop or warn)", s)
+}
+
+// sent before each song starts from the top, so one song's instrument/bank
+// choices can't leak into the next (Reset All Controllers, used by
+// HaltNotesNow, leaves bank and program alone by spec)
+type Reset uint8
+
+const (
+	ResetGM   Reset = iota // GM System On: every channel back to GM defaults
+	ResetNone              // trust each file to set the device up
+)
+
+func (r Reset) String() string {
+	if r == ResetNone {
+		return "none"
+	}
+	return "gm"
+}
+
+func ParseReset(s string) (Reset, error) {
+	switch s {
+	case "", "gm":
+		return ResetGM, nil
+	case "none":
+		return ResetNone, nil
+	}
+	return 0, fmt.Errorf("unknown reset %q (want gm or none)", s)
+}
+
+var gmSystemOn = []byte{0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7}
+
+// which bank selects (CC0 MSB, plus the CC32 LSB after it) reach the device.
+// a bank the device lacks can leave a channel without a voice: one file
+// selected bank 20 everywhere, which a P-105 couldn't resolve
+type BankPolicy uint8
+
+const (
+	BanksStandard BankPolicy = iota // keep GM/GM2/XG banks, drop the rest
+	BanksKeep                       // send everything
+	BanksStrip                      // drop all; programs pick from the default bank
+)
+
+func (b BankPolicy) String() string {
+	switch b {
+	case BanksKeep:
+		return "keep"
+	case BanksStrip:
+		return "strip"
+	default:
+		return "standard"
+	}
+}
+
+func ParseBankPolicy(s string) (BankPolicy, error) {
+	switch s {
+	case "", "standard":
+		return BanksStandard, nil
+	case "keep":
+		return BanksKeep, nil
+	case "strip":
+		return BanksStrip, nil
+	}
+	return 0, fmt.Errorf("unknown bank-select %q (want standard, keep or strip)", s)
+}
+
+// bank MSBs defined by GM (0), GM2 (120 drums, 121 melodic) and XG
+// (0 normal, 64 SFX, 126 SFX kits, 127 drum kits)
+func standardBank(msb uint8) bool {
+	switch msb {
+	case 0, 64, 120, 121, 126, 127:
+		return true
+	}
+	return false
+}
+
+type PaceConfig struct {
+	BytesPerSec uint // device intake rate; 0 = unlimited (no pacing)
+	MaxBacklog  time.Duration
+	Overload    Overload
+}
+
+type DeviceConfig struct {
+	Pace        PaceConfig
+	Reset       Reset
+	ResetSettle time.Duration // how long the device gets after a reset before the first note
+	Banks       BankPolicy
+}
+
+func (c DeviceConfig) String() string {
+	pace := "off"
+	if c.Pace.BytesPerSec > 0 {
+		pace = fmt.Sprintf("%d B/s, max backlog %v, overload=%s", c.Pace.BytesPerSec, c.Pace.MaxBacklog, c.Pace.Overload)
+	}
+	return fmt.Sprintf("pacing %s | reset=%s (settle %v) | bank-select=%s", pace, c.Reset, c.ResetSettle, c.Banks)
+}
+
+// Device wraps the out port with what the instrument needs, so every send goes
+// through it. Pacing: a device that takes MIDI at a fixed byte rate (USB pianos
+// often drain at 5-pin speed or slower once their small input buffer fills)
+// never makes a send fail when it falls behind; events just queue, so the
+// backlog has to be estimated rather than observed.
+type Device struct {
+	drivers.Out
+	cfg DeviceConfig
+
+	mx          sync.Mutex
+	drainedAt   time.Time // when the device will have taken everything sent so far
+	status      byte      // running status, as ALSA encodes the stream
+	lastWarn    time.Time
+	bankDropped uint16         // bit n: channel n's last MSB was dropped, so its LSB goes too
+	loggedBanks map[uint8]bool // dropped MSBs already logged since the last reset
+}
+
+// returns out unchanged when cfg asks for nothing
+func NewDevice(out drivers.Out, cfg DeviceConfig) drivers.Out {
+	if cfg.Pace.BytesPerSec == 0 && cfg.Reset == ResetNone && cfg.Banks == BanksKeep {
+		return out
+	}
+	return &Device{Out: out, cfg: cfg, loggedBanks: map[uint8]bool{}}
+}
+
+func (d *Device) Send(data []byte) error {
+	if d.dropBank(data) {
+		return nil
+	}
+	if err := d.Out.Send(data); err != nil {
+		return err
+	}
+	if d.cfg.Pace.BytesPerSec == 0 {
+		return nil
+	}
+	d.mx.Lock()
+	defer d.mx.Unlock()
+	now := time.Now()
+	from := d.drainedAt
+	if from.Before(now) {
+		from = now
+	}
+	n := time.Duration(d.wireLen(data))
+	d.drainedAt = from.Add(n * time.Second / time.Duration(d.cfg.Pace.BytesPerSec))
+	return nil
+}
+
+func (d *Device) dropBank(data []byte) bool {
+	if d.cfg.Banks == BanksKeep || len(data) < 3 || data[0]&0xF0 != 0xB0 {
+		return false
+	}
+	bit := uint16(1) << (data[0] & 0x0F)
+	d.mx.Lock()
+	defer d.mx.Unlock()
+	switch data[1] {
+	case 0: // MSB
+		if d.cfg.Banks == BanksStandard && standardBank(data[2]) {
+			d.bankDropped &^= bit
+			return false
+		}
+		d.bankDropped |= bit
+		if !d.loggedBanks[data[2]] {
+			d.loggedBanks[data[2]] = true
+			log.Printf("midi: dropping bank select %d (bank-select=%s; programs pick from the default bank)", data[2], d.cfg.Banks)
+		}
+		return true
+	case 32: // LSB follows its MSB
+		return d.bankDropped&bit != 0
+	}
+	return false
+}
+
+// sends the configured reset and returns how long the device needs before the
+// song's first event
+func (d *Device) reset() (settle time.Duration, err error) {
+	if d.cfg.Reset == ResetNone {
+		return 0, nil
+	}
+	if err := d.Send(gmSystemOn); err != nil {
+		return 0, err
+	}
+	d.mx.Lock()
+	d.bankDropped = 0 // every channel is back on bank 0
+	clear(d.loggedBanks)
+	d.mx.Unlock()
+	return d.cfg.ResetSettle, nil
+}
+
+// bytes on the wire: a repeated channel status byte is omitted (running status)
+func (d *Device) wireLen(data []byte) int {
+	if len(data) == 0 {
+		return 0
+	}
+	switch s := data[0]; {
+	case s >= 0xF8: // realtime leaves running status alone
+	case s >= 0xF0: // sysex / system common cancel it
+		d.status = 0
+	case s == d.status:
+		return len(data) - 1
+	default:
+		d.status = s
+	}
+	return len(data)
+}
+
+func (d *Device) Backlog() time.Duration {
+	d.mx.Lock()
+	defer d.mx.Unlock()
+	return max(time.Until(d.drainedAt), 0)
+}
+
+// called before sending a timed song event: how long to hold the song back
+// (OverloadWait), or whether to skip the event (OverloadDrop)
+func (d *Device) admit(data []byte) (wait time.Duration, skip bool) {
+	if d.cfg.Pace.BytesPerSec == 0 {
+		return 0, false
+	}
+	d.mx.Lock()
+	defer d.mx.Unlock()
+	now := time.Now()
+	// clamp first: before any send drainedAt is the zero Time, Sub saturates at
+	// MinInt64, and subtracting MaxBacklog would wrap to a ~292 year wait
+	backlog := max(d.drainedAt.Sub(now), 0)
+	over := backlog - d.cfg.Pace.MaxBacklog
+	if over <= 0 {
+		return 0, false
+	}
+	switch d.cfg.Pace.Overload {
+	case OverloadWait:
+		wait = over
+	case OverloadDrop:
+		skip = isNoteOn(data)
+	}
+	d.warn(now, backlog)
+	return wait, skip
+}
+
+// at most once a second; caller holds d.mx
+func (d *Device) warn(now time.Time, backlog time.Duration) {
+	if now.Sub(d.lastWarn) < time.Second {
+		return
+	}
+	d.lastWarn = now
+	action := map[Overload]string{
+		OverloadWait: "holding playback back",
+		OverloadDrop: "dropping note-ons until it catches up",
+		OverloadWarn: "sending anyway",
+	}[d.cfg.Pace.Overload]
+	log.Printf("midi: %q is ~%v behind (limit %v): %s",
+		d.String(), backlog.Round(time.Millisecond), d.cfg.Pace.MaxBacklog, action)
+}
+
+func isNoteOn(data []byte) bool {
+	return len(data) >= 3 && data[0]&0xF0 == 0x90 && data[2] > 0
+}

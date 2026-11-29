@@ -1,0 +1,29 @@
+[main]
+runtime = "direct"          # midi bridge
+default-track = "track.mid"
+
+[http.node]
+port = 33330
+queue-size = 50
+song-cache = 10
+
+[driver]
+port-name = "Digital Piano" # used on direct runtime
+audio-driver = "alsa"
+midi-driver = "alsa_seq"
+sound-fonts = ["/usr/share/soundfonts/FluidR3_GM.sf2"]
+
+[driver.buffer]
+max-bytes-per-sec = 2500    # device intake rate (estimate)
+overload = "wait"           # full buffer (delay): wait (hold the song) | drop (skip note-ons) | warn (log only)
+max-backlog-ms = 20         # how late an event may be before overload applies
+
+[driver.reset]
+reset = "gm"                # sent before each song: gm (GM System On) | none
+reset-settle-ms = 100       # wait after the reset before the first note
+bank-select = "standard"    # standard (keep GM/GM2/XG banks) | keep (all) | strip (none)
+
+[http.limits]
+body-prefer-kb = 32
+upload-kb-max = 3072        # POST /files/new body limit (1KB = 1000B, like body-prefer-kb)
+cache-expiry-sec = 3600
