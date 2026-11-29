@@ -48,7 +48,7 @@ func init() {
 	} else if input != nil {
 		log.Printf("recording from %q", input)
 	}
-	log.Println("Ready")
+	log.Println("Initialized")
 }
 
 func NewPlayer(content *channel.Content) (*channel.Channel, error) {
@@ -98,6 +98,7 @@ func main() {
 	if n != nil {
 		go func() { served <- n.Start() }()
 	}
+	log.Println("Node Ready")
 	select {
 	case <-ctx.Done():
 		unhook() // default signal handling again: a second Ctrl-C kills at once
