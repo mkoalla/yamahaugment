@@ -25,4 +25,5 @@ bank-select = "standard"    # standard (keep GM/GM2/XG banks) | keep (all) | str
 
 [http.limits]
 body-prefer-kb = 32
+upload-kb-max = 3072        # POST /files/new body limit (1KB = 1000B, like body-prefer-kb)
 cache-expiry-sec = 3600

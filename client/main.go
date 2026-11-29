@@ -76,6 +76,9 @@ func main() {
 	defer midi.CloseDriver()
 	defer stopRuntime() //nolint
 
-	node := node.New(driver, config.HttpConfig)
+	node, err := node.New(driver, config.HttpConfig)
+	if err != nil {
+		log.Fatal(err)
+	}
 	node.Start()
 }

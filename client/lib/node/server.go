@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync/atomic"
+	"time"
 	"yamaclient/lib"
 	"yamaclient/lib/settings"
 
@@ -51,12 +52,15 @@ func (n *Node) Stop(ctx context.Context) error {
 	}
 	return n.server.Shutdown(ctx)
 }
-func New(driver *drivers.Out, config settings.HttpConfig) EdgeNode {
+func New(driver *drivers.Out, config settings.HttpConfig) (EdgeNode, error) {
 	if config.Port == 0 {
-		return nil
+		return nil, nil
 	}
 
-	r := api.NewHandler(driver, config)
+	r, err := api.NewHandler(driver, config)
+	if err != nil {
+		return nil, err
+	}
 	r.Use(middleware.Logger)
 	r.InitRoutes()
 	api.InitPlayerWorker(r)
@@ -65,7 +69,10 @@ func New(driver *drivers.Out, config settings.HttpConfig) EdgeNode {
 		server: &http.Server{
 			Addr:    fmt.Sprintf(":%d", config.Port),
 			Handler: r,
+			// a client trickling headers can't hold a connection forever; no
+			// overall read timeout, so slow uploads on a LAN still finish
+			ReadHeaderTimeout: 10 * time.Second,
 		},
 		res: make(chan error),
-	}
+	}, nil
 }

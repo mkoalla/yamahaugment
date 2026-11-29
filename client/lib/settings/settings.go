@@ -103,8 +103,12 @@ type NodeConfig struct {
 }
 type LimitsConfig struct {
 	BodyPreferKB       uint `toml:"body-prefer-kb"`
+	UploadKBMax        uint `toml:"upload-kb-max"` // POST /files/new; default 3072
 	CacheExpirySeconds uint `toml:"cache-expiry-sec"`
 }
+
+const defaultUploadKBMax = 3072
+
 type HttpConfig struct {
 	NodeConfig `toml:"node"`
 	Limits     LimitsConfig `toml:"limits"`
@@ -203,6 +207,9 @@ func Decode(path string, conf *Config) (toml.MetaData, error) {
 	// [driver] key that belongs under [driver.buffer])
 	for _, k := range md.Undecoded() {
 		log.Printf("settings: %s: ignoring unknown key %q", path, k.String())
+	}
+	if conf.HttpConfig.Limits.UploadKBMax == 0 {
+		conf.HttpConfig.Limits.UploadKBMax = defaultUploadKBMax
 	}
 	if conf.HttpConfig.QueueSize == 0 || conf.HttpConfig.SongCache == 0 {
 		return md, fmt.Errorf("%w: queue and cache must be at least 1", ErrConfigValidation)
