@@ -34,6 +34,7 @@ type Handler struct {
 
 // relative to the working directory, like every other data path
 const (
+	dataDir   = "data"        // channel.Content paths are relative to this
 	songsDir  = "data/songs"  // the file store
 	manualDir = "data/manual" // drop folder, imported into songsDir at startup
 )
@@ -101,7 +102,7 @@ func (h *Handler) Push(songs ...api.Song) (*api.QueueChangeResponse, error) {
 		return nil, api.ErrQueueFull
 	}
 	for _, s := range songs {
-		if lib.ToSourceType(s.Type) == lib.None { //bad input
+		if s.Source == lib.None || s.Path == "" { // not resolved by HTTPAddQueue
 			continue
 		}
 		h.queue.PushBack(s)
@@ -182,11 +183,13 @@ func (h *Handler) removeIndices(idxs []uint) *api.QueueChangeResponse {
 	}
 	return h.newAPICCR()
 }
+
+// matched by ID: clients send {"id": ...} only
 func (h *Handler) RemoveSongs(songs ...api.Song) *api.QueueChangeResponse {
-	smap := make(map[api.Song]int)
+	smap := make(map[string]int)
 	maxDel := len(songs)
 	for _, song := range songs {
-		smap[song]++
+		smap[song.ID]++
 	}
 
 	h.mx.Lock()
@@ -197,9 +200,9 @@ func (h *Handler) RemoveSongs(songs ...api.Song) *api.QueueChangeResponse {
 	for cur != nil && del < maxDel {
 		next := cur.Next()
 		v := cur.Value.(api.Song)
-		if count := smap[v]; count > 0 {
+		if count := smap[v.ID]; count > 0 {
 			h.queue.Remove(cur)
-			smap[v]--
+			smap[v.ID]--
 			del++
 		}
 		cur = next

@@ -67,6 +67,8 @@ type Reader interface {
 	// every readable file, oldest first. a non-nil error names entries that
 	// couldn't be read; the rest are still returned
 	List() ([]Meta, error)
+	// where the file is on the local filesystem, for readers that open by path
+	Path(id string) (string, error)
 }
 
 // *Disk implements it
@@ -417,4 +419,17 @@ func (d *Disk) Delete(id string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (d *Disk) Path(id string) (string, error) {
+	if !validID(id) {
+		return "", ErrNotFound
+	}
+	p := d.path(id)
+	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+		return "", ErrNotFound
+	} else if err != nil {
+		return "", err
+	}
+	return p, nil
 }

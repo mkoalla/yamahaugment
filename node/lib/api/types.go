@@ -29,9 +29,16 @@ type NodeHandler interface {
 	NodeHandlerQueue
 }
 
+// clients send only ID. Name and Duration are filled from the store for
+// display; Path and Source are set server-side (HTTPAddQueue) and never
+// decoded, so a request can't point the channel at an arbitrary file
 type Song struct {
-	Name string `json:"name"`
-	Type string `json:"type"`
+	ID       string        `json:"id"`
+	Name     string        `json:"name,omitempty"`
+	Duration time.Duration `json:"duration,omitempty"`
+
+	Path   string         `json:"-"` // what the channel opens, relative to data/
+	Source lib.SourceType `json:"-"`
 }
 
 type QueueChangeResponse struct {
