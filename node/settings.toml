@@ -7,8 +7,17 @@ port = 33330
 queue-size = 50
 song-cache = 10
 
+[midi-device.output]
+volume-normalize = 60           # 0-127, cap how loud midi signals can get
+recording-normalize = 127      # generally doesn't need to be scaled down
+
+[midi-device.recording]
+ends-padding-ms = 1_000     # trim / pad silence around recordings
+stop-on-silence-ms = 60_000 # automatically stop a recording after silence
+
 [driver]
 port-name = "Digital Piano" # used on direct runtime
+in-port-name = "Digital Piano" # recording input; empty = recording off
 audio-driver = "alsa"
 midi-driver = "alsa_seq"
 sound-fonts = ["/usr/share/soundfonts/FluidR3_GM.sf2"]

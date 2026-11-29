@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 	"yamanode/lib"
+	"yamanode/lib/recorder"
 	"yamanode/lib/settings"
 
 	api "yamanode/lib/api/v1"
@@ -52,12 +53,14 @@ func (n *Node) Stop(ctx context.Context) error {
 	}
 	return n.server.Shutdown(ctx)
 }
-func New(driver *drivers.Out, config settings.HttpConfig) (EdgeNode, error) {
+
+// in may be nil: recording is then unavailable
+func New(driver *drivers.Out, in drivers.In, recOpts recorder.Options, config settings.HttpConfig) (EdgeNode, error) {
 	if config.Port == 0 {
 		return nil, nil
 	}
 
-	r, err := api.NewHandler(driver, config)
+	r, err := api.NewHandler(driver, in, recOpts, config)
 	if err != nil {
 		return nil, err
 	}

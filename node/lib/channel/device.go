@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gitlab.com/gomidi/midi/v2/drivers"
@@ -123,10 +124,12 @@ type PaceConfig struct {
 }
 
 type DeviceConfig struct {
-	Pace        PaceConfig
-	Reset       Reset
-	ResetSettle time.Duration // how long the device gets after a reset before the first note
-	Banks       BankPolicy
+	Pace                 PaceConfig
+	Reset                Reset
+	ResetSettle          time.Duration // how long the device gets after a reset before the first note
+	Banks                BankPolicy
+	MaxVelocity          uint8 // note-on velocities scale by MaxVelocity/127; 127 = untouched, 0 = mute
+	MaxRecordingVelocity uint8 // the same, for recordings (already at the player's own level)
 }
 
 func (c DeviceConfig) String() string {
@@ -134,7 +137,7 @@ func (c DeviceConfig) String() string {
 	if c.Pace.BytesPerSec > 0 {
 		pace = fmt.Sprintf("%d B/s, max backlog %v, overload=%s", c.Pace.BytesPerSec, c.Pace.MaxBacklog, c.Pace.Overload)
 	}
-	return fmt.Sprintf("pacing %s | reset=%s (settle %v) | bank-select=%s", pace, c.Reset, c.ResetSettle, c.Banks)
+	return fmt.Sprintf("pacing %s | reset=%s (settle %v) | bank-select=%s | max velocity %d (recordings %d)", pace, c.Reset, c.ResetSettle, c.Banks, c.MaxVelocity, c.MaxRecordingVelocity)
 }
 
 // Device wraps the out port with what the instrument needs, so every send goes
@@ -152,18 +155,58 @@ type Device struct {
 	lastWarn    time.Time
 	bankDropped uint16         // bit n: channel n's last MSB was dropped, so its LSB goes too
 	loggedBanks map[uint8]bool // dropped MSBs already logged since the last reset
+
+	// live: read on every note-on. which one applies is set per song by play()
+	maxVel, maxRecVel atomic.Uint32
+	recording         atomic.Bool
 }
 
-// returns out unchanged when cfg asks for nothing
-func NewDevice(out drivers.Out, cfg DeviceConfig) drivers.Out {
-	if cfg.Pace.BytesPerSec == 0 && cfg.Reset == ResetNone && cfg.Banks == BanksKeep {
-		return out
+// always wraps, even when cfg asks for nothing: the velocity limit can change
+// at runtime (PATCH /volume)
+func NewDevice(out drivers.Out, cfg DeviceConfig) *Device {
+	d := &Device{Out: out, cfg: cfg, loggedBanks: map[uint8]bool{}}
+	d.maxVel.Store(uint32(min(cfg.MaxVelocity, 127)))
+	d.maxRecVel.Store(uint32(min(cfg.MaxRecordingVelocity, 127)))
+	return d
+}
+
+func (d *Device) MaxVelocity() uint8          { return uint8(d.maxVel.Load()) }
+func (d *Device) MaxRecordingVelocity() uint8 { return uint8(d.maxRecVel.Load()) }
+
+// both take effect on the next note-on, also mid-song
+func (d *Device) SetMaxVelocity(v uint8)          { d.maxVel.Store(uint32(min(v, 127))) }
+func (d *Device) SetMaxRecordingVelocity(v uint8) { d.maxRecVel.Store(uint32(min(v, 127))) }
+
+// which limit applies to what's playing; one song plays at a time
+func (d *Device) playing(recording bool) { d.recording.Store(recording) }
+
+// note-on velocity v becomes v*max/127, rounded, but never below 1 (a velocity
+// of 0 means note-off). max 0 mutes: note-ons are dropped, note-offs still go
+// out so nothing hangs. never mutates data, which belongs to the caller
+func (d *Device) scaleVelocity(data []byte) ([]byte, bool) {
+	if len(data) < 3 || data[0]&0xF0 != 0x90 || data[2] == 0 {
+		return data, true
 	}
-	return &Device{Out: out, cfg: cfg, loggedBanks: map[uint8]bool{}}
+	m := d.maxVel.Load()
+	if d.recording.Load() {
+		m = d.maxRecVel.Load()
+	}
+	switch {
+	case m >= 127:
+		return data, true
+	case m == 0:
+		return nil, false
+	}
+	v := max((uint32(data[2])*m+63)/127, 1)
+	return []byte{data[0], data[1], byte(v)}, true
 }
 
 func (d *Device) Send(data []byte) error {
 	if d.dropBank(data) {
+		return nil
+	}
+	data, ok := d.scaleVelocity(data)
+	if !ok {
 		return nil
 	}
 	if err := d.Out.Send(data); err != nil {

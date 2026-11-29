@@ -31,10 +31,11 @@ var (
 )
 
 type Content struct {
-	Name   string
-	Source SourceType
-	Data   any
-	Tracks []int
+	Name      string
+	Source    SourceType
+	Data      any
+	Tracks    []int
+	Recording bool // played with the Device's recording velocity limit
 }
 
 type Channel struct {
@@ -179,6 +180,7 @@ func (c *Channel) Load(data Content, lazy bool) error {
 
 // caller should have locked
 func (c *Channel) getPlayerHandle(offset time.Duration) func() error {
+	recording := c.content.Recording
 	evs := c.events
 	out := c.driver
 	epoch := c.epoch.Add(1) // newer handles expire this one
@@ -205,7 +207,7 @@ func (c *Channel) getPlayerHandle(offset time.Duration) func() error {
 		c.exited = exited
 		c.mx.Unlock()
 
-		err := play(evs, *out, stop, offset)
+		err := play(evs, *out, stop, offset, recording)
 
 		c.mx.Lock()
 		if c.stop == stop { // ran to the end without Stop()
@@ -234,7 +236,7 @@ func isNoteEvent(data []byte) bool {
 // mirrors smf.TracksReader.Play, but properly cancellable. starts at offset:
 // earlier non-note events (program, CC, pitch bend...) are sent at once so the
 // device state matches the seek point; earlier notes are dropped
-func play(evs *events, out drivers.Out, stop <-chan struct{}, offset time.Duration) error {
+func play(evs *events, out drivers.Out, stop <-chan struct{}, offset time.Duration, recording bool) error {
 	if err := out.Open(); err != nil {
 		return err
 	}
@@ -246,6 +248,9 @@ func play(evs *events, out drivers.Out, stop <-chan struct{}, offset time.Durati
 	}
 
 	dev, _ := out.(*Device)
+	if dev != nil {
+		dev.playing(recording)
+	}
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	// false if stopped first

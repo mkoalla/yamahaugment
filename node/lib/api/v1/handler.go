@@ -11,6 +11,7 @@ import (
 	"yamanode/lib"
 	"yamanode/lib/api"
 	"yamanode/lib/channel"
+	"yamanode/lib/recorder"
 	"yamanode/lib/settings"
 	"yamanode/lib/store"
 
@@ -30,16 +31,20 @@ type Handler struct {
 	channels   *channelCache
 	worker     *queueWorker
 	files      store.Store
+	rec        *recorder.Recorder // nil: no input port, /record answers 503
+	device     *channel.Device    // nil: output not wrapped, /volume answers 503
 }
 
 // relative to the working directory, like every other data path
 const (
-	dataDir   = "data"        // channel.Content paths are relative to this
-	songsDir  = "data/songs"  // the file store
-	manualDir = "data/manual" // drop folder, imported into songsDir at startup
+	dataDir   = "data"            // channel.Content paths are relative to this
+	songsDir  = "data/songs"      // the file store
+	manualDir = "data/manual"     // drop folder, imported into songsDir at startup
+	recordDir = "data/recordings" // a timestamped symlink per take, into songsDir
 )
 
-func NewHandler(driver *drivers.Out, config settings.HttpConfig) (*Handler, error) {
+// in may be nil (recording off); recOpts come from [midi-device.recording]
+func NewHandler(driver *drivers.Out, in drivers.In, recOpts recorder.Options, config settings.HttpConfig) (*Handler, error) {
 	files, err := store.NewDisk(songsDir, channel.MIDIFormat, 0) // size limit is per route (uploads)
 	if err != nil {
 		return nil, fmt.Errorf("file store: %w", err)
@@ -63,7 +68,29 @@ func NewHandler(driver *drivers.Out, config settings.HttpConfig) (*Handler, erro
 		channels:   newChannelCache(chs, ttl),
 		qsubscribe: make(chan struct{}, 1),
 		files:      files,
+		rec:        newRecorder(in, files, recOpts),
+		device:     deviceOf(driver),
 	}, nil
+}
+
+// the same store instance as uploads: one Disk's mutex covers both
+func newRecorder(in drivers.In, files *store.Disk, opts recorder.Options) *recorder.Recorder {
+	if in == nil {
+		return nil
+	}
+	if linked, pruned, err := recorder.Relink(files, recordDir); err != nil {
+		log.Printf("recordings: relink %s: %v", recordDir, err)
+	} else if linked+pruned > 0 {
+		log.Printf("recordings: %d link(s) restored, %d dangling removed in %s", linked, pruned, recordDir)
+	}
+	rec := recorder.New(in, files, recordDir, opts)
+	o := rec.Options()
+	silence := "never"
+	if o.MaxSilence > 0 {
+		silence = o.MaxSilence.String()
+	}
+	log.Printf("recording: pad %v, auto-stop after %s of silence, max %v", o.Pad, silence, o.MaxDuration)
+	return rec
 }
 
 // fires once per batch of pushes since the last receive; a push made while
@@ -215,4 +242,13 @@ func (h *Handler) Clear() *api.QueueChangeResponse {
 	defer h.mx.Unlock()
 	h.queue.Init()
 	return h.newAPICCR()
+}
+
+// the live-adjustable wrapper main puts around the out port
+func deviceOf(driver *drivers.Out) *channel.Device {
+	if driver == nil {
+		return nil
+	}
+	d, _ := (*driver).(*channel.Device)
+	return d
 }
