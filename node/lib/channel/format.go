@@ -6,7 +6,7 @@ import (
 	"io"
 	"time"
 
-	"yamaclient/lib/store"
+	"yamanode/lib/store"
 
 	"gitlab.com/gomidi/midi/v2/smf"
 )

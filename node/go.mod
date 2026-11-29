@@ -1,4 +1,4 @@
-module yamaclient
+module yamanode
 
 go 1.27.4
 

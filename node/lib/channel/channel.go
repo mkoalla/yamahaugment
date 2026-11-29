@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	compiled_drv "yamaclient/drivers"
-	"yamaclient/lib"
+	compiled_drv "yamanode/drivers"
+	"yamanode/lib"
 
 	"gitlab.com/gomidi/midi/v2"
 	"gitlab.com/gomidi/midi/v2/drivers"

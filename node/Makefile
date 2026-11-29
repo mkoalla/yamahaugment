@@ -4,6 +4,6 @@
 dev:
 	@set -a && . ./.env && set +a && \
 		go run \
-			-ldflags "-X 'yamaclient/lib/info/version.version=dev' \
-			-X 'yamaclient/lib/info/version.source=local'" \
+			-ldflags "-X 'yamanode/lib/info/version.version=dev' \
+			-X 'yamanode/lib/info/version.source=local'" \
 			. $(ARGS)

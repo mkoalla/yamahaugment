@@ -4,11 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	compiled_drv "yamaclient/drivers"
-	"yamaclient/lib"
-	"yamaclient/lib/channel"
-	"yamaclient/lib/node"
-	"yamaclient/lib/settings"
+	compiled_drv "yamanode/drivers"
+	"yamanode/lib"
+	"yamanode/lib/channel"
+	"yamanode/lib/node"
+	"yamanode/lib/settings"
 
 	"gitlab.com/gomidi/midi/v2"
 

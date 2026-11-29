@@ -8,7 +8,7 @@ import (
 	"os/exec"
 	"sync"
 	"time"
-	"yamaclient/lib/channel"
+	"yamanode/lib/channel"
 
 	"github.com/BurntSushi/toml"
 	"gitlab.com/gomidi/midi/v2"

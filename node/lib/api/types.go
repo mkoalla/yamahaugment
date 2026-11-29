@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
-	"yamaclient/lib"
-	"yamaclient/lib/store"
+	"yamanode/lib"
+	"yamanode/lib/store"
 )
 
 var (

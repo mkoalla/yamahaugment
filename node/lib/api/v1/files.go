@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"yamaclient/lib/store"
+	"yamanode/lib/store"
 
 	"github.com/go-chi/chi/v5"
 )

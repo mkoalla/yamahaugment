@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"yamaclient/lib/api"
+	"yamanode/lib/api"
 )
 
 func HTTPGetQueue(h *Handler) httpFunc {

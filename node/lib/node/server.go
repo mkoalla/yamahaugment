@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"sync/atomic"
 	"time"
-	"yamaclient/lib"
-	"yamaclient/lib/settings"
+	"yamanode/lib"
+	"yamanode/lib/settings"
 
-	api "yamaclient/lib/api/v1"
+	api "yamanode/lib/api/v1"
 
 	"github.com/go-chi/chi/v5/middleware"
 	"gitlab.com/gomidi/midi/v2/drivers"

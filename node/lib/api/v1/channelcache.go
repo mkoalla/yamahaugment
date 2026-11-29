@@ -3,9 +3,9 @@ package v1
 import (
 	"sync"
 	"time"
-	"yamaclient/lib"
-	"yamaclient/lib/api"
-	"yamaclient/lib/channel"
+	"yamanode/lib"
+	"yamanode/lib/api"
+	"yamanode/lib/channel"
 
 	"github.com/hashicorp/golang-lru/v2/expirable"
 )
