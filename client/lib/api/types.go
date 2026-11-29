@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 	"yamaclient/lib"
+	"yamaclient/lib/store"
 )
 
 var (
@@ -62,3 +63,6 @@ type Player struct {
 	Metadata PlayerSongMetadata `json:"metadata"`
 	Active   Active             `json:"-"`
 }
+
+// GET /files, POST /files/new; defined by the store, which stays free of project imports
+type FileMetadata = store.Meta

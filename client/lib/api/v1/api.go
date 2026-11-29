@@ -25,6 +25,16 @@ func (h *Handler) InitRoutes() {
 			r.Post("/remove-at", HTTPRemoveAtQueue(h))
 		})
 
+		r.Route("/files", func(r chi.Router) {
+			r.Get("/", HTTPListFiles(h))
+			r.With(
+				EnforceBodyLimitsKB(h.config.Limits.UploadKBMax),
+			).Post("/new", HTTPUploadFile(h)) // static route: wins over /{id}
+			r.Get("/{id}", HTTPGetFile(h))
+			r.Head("/{id}", HTTPGetFile(h))
+			r.Delete("/{id}", HTTPDeleteFile(h))
+		})
+
 		r.With(
 			EnforceBodyLimitsKB(h.config.Limits.BodyPreferKB),
 		).Route("/player", func(r chi.Router) {
