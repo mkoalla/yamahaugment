@@ -6,6 +6,7 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,8 +14,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -24,6 +28,7 @@ var (
 	ErrInvalid   = errors.New("file failed validation")       // full check, at Commit
 	ErrTooLarge  = errors.New("file exceeds the size limit")
 	ErrClosed    = errors.New("staged file already committed or aborted")
+	ErrNotFound  = errors.New("no such file") // also for malformed ids
 )
 
 // what a Format's full check reports about a valid file
@@ -49,9 +54,26 @@ type Meta struct {
 	Created  time.Time     `json:"created"`
 }
 
-// what callers stream into; *Disk implements it
-type Store interface {
+// what callers stream into
+type Creator interface {
 	Create(ctx context.Context, name, source string) (Staged, error)
+}
+
+type Reader interface {
+	Stat(id string) (Meta, error)
+	// contents plus metadata; the file stays readable until closed, even if
+	// deleted meanwhile (a song being played survives its deletion)
+	Open(id string) (io.ReadSeekCloser, Meta, error)
+	// every readable file, oldest first. a non-nil error names entries that
+	// couldn't be read; the rest are still returned
+	List() ([]Meta, error)
+}
+
+// *Disk implements it
+type Store interface {
+	Creator
+	Reader
+	Delete(id string) error
 }
 
 // a file being written: invisible to readers until Commit
@@ -63,7 +85,7 @@ type Staged interface {
 }
 
 // Create + copy + Commit, aborting on any error or ctx cancellation
-func Put(ctx context.Context, s Store, name, source string, r io.Reader) (Meta, error) {
+func Put(ctx context.Context, s Creator, name, source string, r io.Reader) (Meta, error) {
 	st, err := s.Create(ctx, name, source)
 	if err != nil {
 		return Meta{}, err
@@ -80,8 +102,10 @@ type Disk struct {
 	staging string
 	format  Format
 	maxSize int64      // 0 = unlimited
-	mx      sync.Mutex // serializes publishing, so duplicate commits can't race
+	mx      sync.Mutex // serializes publishing and the read side's file+meta pairs
 }
+
+var _ Store = (*Disk)(nil)
 
 // dir holds <id><ext> plus <id>.json metadata; staging files live in dir/.staging
 // so publishing is a same-filesystem rename. Leftovers there are from a crash.
@@ -269,4 +293,128 @@ func (d *Disk) writeMeta(m Meta) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), d.metaPath(m.ID))
+}
+
+// ids become paths, so only accept exactly what Commit produces: 64 lowercase hex
+func validID(id string) bool {
+	if len(id) != sha256.Size*2 {
+		return false
+	}
+	for _, c := range id {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *Disk) Stat(id string) (Meta, error) {
+	if !validID(id) {
+		return Meta{}, ErrNotFound
+	}
+	d.mx.Lock()
+	defer d.mx.Unlock()
+	return d.stat(id)
+}
+
+// caller holds d.mx. a file without readable metadata (a crash between
+// Commit's rename and its metadata write) gets it rebuilt from the file
+func (d *Disk) stat(id string) (Meta, error) {
+	fi, err := os.Stat(d.path(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return Meta{}, ErrNotFound
+	} else if err != nil {
+		return Meta{}, err
+	}
+	if m, err := d.readMeta(id); err == nil {
+		return m, nil
+	}
+	f, err := os.Open(d.path(id))
+	if err != nil {
+		return Meta{}, err
+	}
+	defer func() { _ = f.Close() }() // read-only: nothing to lose
+	var info Info
+	if d.format.Validate != nil {
+		if info, err = d.format.Validate(f); err != nil {
+			return Meta{}, fmt.Errorf("%w: stored %s: %w", ErrInvalid, id, err)
+		}
+	}
+	m := Meta{
+		ID:       id,
+		Name:     id,
+		Source:   "recovered",
+		Size:     fi.Size(),
+		Duration: info.Duration,
+		Warnings: info.Warnings,
+		Created:  fi.ModTime().UTC(),
+	}
+	return m, d.writeMeta(m)
+}
+
+func (d *Disk) Open(id string) (io.ReadSeekCloser, Meta, error) {
+	if !validID(id) {
+		return nil, Meta{}, ErrNotFound
+	}
+	d.mx.Lock()
+	defer d.mx.Unlock()
+	m, err := d.stat(id)
+	if err != nil {
+		return nil, Meta{}, err
+	}
+	f, err := os.Open(d.path(id))
+	if err != nil {
+		return nil, Meta{}, err
+	}
+	return f, m, nil
+}
+
+func (d *Disk) List() ([]Meta, error) {
+	d.mx.Lock() // before ReadDir: a Delete in between would turn into a bogus error
+	defer d.mx.Unlock()
+	ents, err := os.ReadDir(d.dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []Meta
+	var errs []error
+	for _, e := range ents {
+		id, ok := strings.CutSuffix(e.Name(), d.format.Ext)
+		if !ok || !e.Type().IsRegular() || !validID(id) {
+			continue // .staging, metadata, anything not ours
+		}
+		m, err := d.stat(id)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		} else if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		out = append(out, m)
+	}
+	slices.SortFunc(out, func(a, b Meta) int {
+		return cmp.Or(a.Created.Compare(b.Created), cmp.Compare(a.ID, b.ID))
+	})
+	return out, errors.Join(errs...)
+}
+
+// file first, so a crash in between leaves orphan metadata (ignored by List,
+// cleaned by the next Delete) rather than a file whose metadata is gone
+func (d *Disk) Delete(id string) error {
+	if !validID(id) {
+		return ErrNotFound
+	}
+	d.mx.Lock()
+	defer d.mx.Unlock()
+	err := os.Remove(d.path(id))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if merr := os.Remove(d.metaPath(id)); merr != nil && !errors.Is(merr, fs.ErrNotExist) {
+		return merr
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return ErrNotFound
+	}
+	return nil
 }
