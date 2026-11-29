@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 	"yamanode/lib/channel"
+	"yamanode/lib/recorder"
 
 	"github.com/BurntSushi/toml"
 	"gitlab.com/gomidi/midi/v2"
@@ -143,11 +144,23 @@ func velocityOr127(v *uint) uint8 {
 func (o MidiOutputConfig) MaxVelocity() uint8          { return velocityOr127(o.VolumeNormalize) }
 func (o MidiOutputConfig) MaxRecordingVelocity() uint8 { return velocityOr127(o.RecordingNormalize) }
 
-// [midi-device.recording]: read but NOT used yet; the recorder still runs on
-// recorder.Options defaults (1s pad, 1min silence, 1h max)
+// [midi-device.recording]: a missing key keeps recorder.Options' default
 type MidiRecordingConfig struct {
-	EndsPaddingMs   *uint `toml:"ends-padding-ms"`
-	StopOnSilenceMs *uint `toml:"stop-on-silence-ms"`
+	EndsPaddingMs   *uint `toml:"ends-padding-ms"`    // max silence kept at each end; default 1000; 0 = none
+	StopOnSilenceMs *uint `toml:"stop-on-silence-ms"` // auto-stop after this much silence; default 60000; 0 = never
+}
+
+func (rc MidiRecordingConfig) RecorderOptions() recorder.Options {
+	ms := func(v *uint) time.Duration { // nil -> 0 (default); 0 -> Off
+		switch {
+		case v == nil:
+			return 0
+		case *v == 0:
+			return recorder.Off
+		}
+		return time.Duration(*v) * time.Millisecond
+	}
+	return recorder.Options{Pad: ms(rc.EndsPaddingMs), MaxSilence: ms(rc.StopOnSilenceMs)}
 }
 
 // starts the runtime (if any) and waits for its out port; call stop() on shutdown

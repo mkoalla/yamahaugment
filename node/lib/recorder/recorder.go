@@ -40,9 +40,13 @@ var (
 
 const Source = "recording" // store.Meta.Source of every take
 
+// for Pad: keep no silence; for MaxSilence: never auto-stop on silence.
+// (0 means "use the default" in Options, so "none" needs its own value)
+const Off time.Duration = -1
+
 type Options struct {
-	Pad        time.Duration // max silence kept at each end; 0 = 1s
-	MaxSilence time.Duration // auto-stop after this long with nothing sounding; 0 = 1min
+	Pad        time.Duration // max silence kept at each end; 0 = 1s, Off = none
+	MaxSilence time.Duration // auto-stop after this long with nothing sounding; 0 = 1min, Off = never
 	// auto-stop (and save) a take this long; 0 = 1h, capped at 70min to stay clear
 	// of the ~71m35s files can hold (uint32 µs, also playback's limit)
 	MaxDuration time.Duration
@@ -114,11 +118,17 @@ type session struct {
 }
 
 func New(in drivers.In, st Store, linkDir string, opts Options) *Recorder {
-	if opts.Pad == 0 {
+	switch {
+	case opts.Pad == 0:
 		opts.Pad = time.Second
+	case opts.Pad < 0:
+		opts.Pad = 0
 	}
-	if opts.MaxSilence == 0 {
+	switch {
+	case opts.MaxSilence == 0:
 		opts.MaxSilence = time.Minute
+	case opts.MaxSilence < 0:
+		opts.MaxSilence = Off // run() never arms the silence timer
 	}
 	if opts.MaxDuration == 0 {
 		opts.MaxDuration = time.Hour
@@ -226,6 +236,9 @@ func (r *Recorder) Last() (Take, bool) {
 	return *r.last, true
 }
 
+// the effective options, defaults filled in
+func (r *Recorder) Options() Options { return r.opts }
+
 func (r *Recorder) Recording() bool {
 	r.mx.Lock()
 	defer r.mx.Unlock()
@@ -237,7 +250,11 @@ func (r *Recorder) Recording() bool {
 func (r *Recorder) run(ctx context.Context, s *session) {
 	var evs []event
 	var snd sounding
-	silence := time.NewTimer(r.opts.MaxSilence) // armed: silent until something's played
+	// armed: silent until something's played. Off: never fires
+	silence := time.NewTimer(max(r.opts.MaxSilence, 0))
+	if r.opts.MaxSilence < 0 {
+		silence.Stop()
+	}
 	defer silence.Stop()
 	limit := time.NewTimer(r.opts.MaxDuration)
 	defer limit.Stop()
@@ -251,7 +268,7 @@ loop:
 			switch {
 			case !was && snd.on():
 				silence.Stop()
-			case was && !snd.on():
+			case was && !snd.on() && r.opts.MaxSilence > 0:
 				silence.Reset(r.opts.MaxSilence)
 			}
 		case <-silence.C:

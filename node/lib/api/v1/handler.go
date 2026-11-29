@@ -43,7 +43,8 @@ const (
 	recordDir = "data/recordings" // a timestamped symlink per take, into songsDir
 )
 
-func NewHandler(driver *drivers.Out, in drivers.In, config settings.HttpConfig) (*Handler, error) {
+// in may be nil (recording off); recOpts come from [midi-device.recording]
+func NewHandler(driver *drivers.Out, in drivers.In, recOpts recorder.Options, config settings.HttpConfig) (*Handler, error) {
 	files, err := store.NewDisk(songsDir, channel.MIDIFormat, 0) // size limit is per route (uploads)
 	if err != nil {
 		return nil, fmt.Errorf("file store: %w", err)
@@ -67,13 +68,13 @@ func NewHandler(driver *drivers.Out, in drivers.In, config settings.HttpConfig) 
 		channels:   newChannelCache(chs, ttl),
 		qsubscribe: make(chan struct{}, 1),
 		files:      files,
-		rec:        newRecorder(in, files),
+		rec:        newRecorder(in, files, recOpts),
 		device:     deviceOf(driver),
 	}, nil
 }
 
 // the same store instance as uploads: one Disk's mutex covers both
-func newRecorder(in drivers.In, files *store.Disk) *recorder.Recorder {
+func newRecorder(in drivers.In, files *store.Disk, opts recorder.Options) *recorder.Recorder {
 	if in == nil {
 		return nil
 	}
@@ -82,7 +83,14 @@ func newRecorder(in drivers.In, files *store.Disk) *recorder.Recorder {
 	} else if linked+pruned > 0 {
 		log.Printf("recordings: %d link(s) restored, %d dangling removed in %s", linked, pruned, recordDir)
 	}
-	return recorder.New(in, files, recordDir, recorder.Options{})
+	rec := recorder.New(in, files, recordDir, opts)
+	o := rec.Options()
+	silence := "never"
+	if o.MaxSilence > 0 {
+		silence = o.MaxSilence.String()
+	}
+	log.Printf("recording: pad %v, auto-stop after %s of silence, max %v", o.Pad, silence, o.MaxDuration)
+	return rec
 }
 
 // fires once per batch of pushes since the last receive; a push made while

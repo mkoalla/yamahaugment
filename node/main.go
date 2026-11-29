@@ -84,7 +84,8 @@ func main() {
 	defer midi.CloseDriver()
 	defer stopRuntime() //nolint
 
-	node, err := node.New(driver, input, config.HttpConfig)
+	recOpts := config.MidiDevice.Recording.RecorderOptions()
+	node, err := node.New(driver, input, recOpts, config.HttpConfig)
 	if err != nil {
 		log.Fatal(err)
 	}
