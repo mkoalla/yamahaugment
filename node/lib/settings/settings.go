@@ -38,7 +38,8 @@ type MainConfig struct {
 	DefaultTrack string  `toml:"default-track"`
 }
 type DriverConfig struct {
-	PortName   string   `toml:"port-name"` // direct: out port name (substring match)
+	PortName   string   `toml:"port-name"`    // direct: out port name (substring match)
+	InPortName string   `toml:"in-port-name"` // recording input (substring match); empty = recording off
 	Audio      string   `toml:"audio-driver"`
 	MIDI       string   `toml:"midi-driver"`
 	SoundFonts []string `toml:"sound-fonts"`
@@ -218,4 +219,16 @@ func Decode(path string, conf *Config) (toml.MetaData, error) {
 		return md, err
 	}
 	return md, nil
+}
+
+// nil, nil when no input is configured (recording off)
+func (c *Config) FindInPort() (drivers.In, error) {
+	if c.Driver.InPortName == "" {
+		return nil, nil
+	}
+	in, err := midi.FindInPort(c.Driver.InPortName)
+	if err != nil {
+		return nil, fmt.Errorf("%w: no in port %q: %w", ErrLoadingRuntime, c.Driver.InPortName, err)
+	}
+	return in, nil
 }

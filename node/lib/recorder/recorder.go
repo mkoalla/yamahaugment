@@ -74,6 +74,29 @@ type Recorder struct {
 	mx   sync.Mutex
 	sess *session // nil when idle
 	err  error    // sticky: the last session's failure, cleared by Start
+	last *Take    // the most recent finished session, whatever its outcome
+}
+
+// how a session ended. File is nil unless a take was saved: canceled,
+// nothing played, or a failed save
+type Take struct {
+	Started, Ended time.Time
+	Reason         string // stopped | silence | max-duration | canceled
+	File           *store.Meta
+	Err            error
+}
+
+func reason(cause error) string {
+	switch {
+	case errors.Is(cause, errCanceled):
+		return "canceled"
+	case errors.Is(cause, errSilence):
+		return "silence"
+	case errors.Is(cause, errMaxTake):
+		return "max-duration"
+	default:
+		return "stopped"
+	}
 }
 
 type session struct {
@@ -86,7 +109,8 @@ type session struct {
 	closeIn  bool // we opened the port, so we close it
 
 	done chan struct{}
-	err  error // result, readable once done is closed
+	err  error       // result, readable once done is closed
+	file *store.Meta // the committed take, if any
 }
 
 func New(in drivers.In, st Store, linkDir string, opts Options) *Recorder {
@@ -182,6 +206,26 @@ func (r *Recorder) Err() error {
 	return r.err
 }
 
+// when the running session started
+func (r *Recorder) Started() (time.Time, bool) {
+	r.mx.Lock()
+	defer r.mx.Unlock()
+	if r.sess == nil {
+		return time.Time{}, false
+	}
+	return r.sess.t0, true
+}
+
+// the most recent finished session; after Stop/Cancel return, it's that session
+func (r *Recorder) Last() (Take, bool) {
+	r.mx.Lock()
+	defer r.mx.Unlock()
+	if r.last == nil {
+		return Take{}, false
+	}
+	return *r.last, true
+}
+
 func (r *Recorder) Recording() bool {
 	r.mx.Lock()
 	defer r.mx.Unlock()
@@ -234,9 +278,11 @@ loop:
 		}
 	}
 
-	s.err = r.save(context.Cause(ctx), s, evs, end)
+	cause := context.Cause(ctx)
+	s.err = r.save(cause, s, evs, end)
 	r.mx.Lock()
 	r.sess, r.err = nil, s.err
+	r.last = &Take{Started: s.t0, Ended: s.t0.Add(end), Reason: reason(cause), File: s.file, Err: s.err}
 	r.mx.Unlock()
 	close(s.done)
 }
@@ -258,6 +304,7 @@ func (r *Recorder) save(cause error, s *session, evs []event, end time.Duration)
 	if err != nil {
 		return fmt.Errorf("recorder: %w", err)
 	}
+	s.file = &meta
 	log.Printf("recorder: saved %s as %s (%v, %s)", meta.Name, meta.ID, meta.Duration.Round(time.Millisecond), cause)
 
 	var errs []error

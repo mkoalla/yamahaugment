@@ -11,6 +11,7 @@ import (
 	"yamanode/lib"
 	"yamanode/lib/api"
 	"yamanode/lib/channel"
+	"yamanode/lib/recorder"
 	"yamanode/lib/settings"
 	"yamanode/lib/store"
 
@@ -30,16 +31,18 @@ type Handler struct {
 	channels   *channelCache
 	worker     *queueWorker
 	files      store.Store
+	rec        *recorder.Recorder // nil: no input port, /record answers 503
 }
 
 // relative to the working directory, like every other data path
 const (
-	dataDir   = "data"        // channel.Content paths are relative to this
-	songsDir  = "data/songs"  // the file store
-	manualDir = "data/manual" // drop folder, imported into songsDir at startup
+	dataDir   = "data"            // channel.Content paths are relative to this
+	songsDir  = "data/songs"      // the file store
+	manualDir = "data/manual"     // drop folder, imported into songsDir at startup
+	recordDir = "data/recordings" // a timestamped symlink per take, into songsDir
 )
 
-func NewHandler(driver *drivers.Out, config settings.HttpConfig) (*Handler, error) {
+func NewHandler(driver *drivers.Out, in drivers.In, config settings.HttpConfig) (*Handler, error) {
 	files, err := store.NewDisk(songsDir, channel.MIDIFormat, 0) // size limit is per route (uploads)
 	if err != nil {
 		return nil, fmt.Errorf("file store: %w", err)
@@ -63,7 +66,21 @@ func NewHandler(driver *drivers.Out, config settings.HttpConfig) (*Handler, erro
 		channels:   newChannelCache(chs, ttl),
 		qsubscribe: make(chan struct{}, 1),
 		files:      files,
+		rec:        newRecorder(in, files),
 	}, nil
+}
+
+// the same store instance as uploads: one Disk's mutex covers both
+func newRecorder(in drivers.In, files *store.Disk) *recorder.Recorder {
+	if in == nil {
+		return nil
+	}
+	if linked, pruned, err := recorder.Relink(files, recordDir); err != nil {
+		log.Printf("recordings: relink %s: %v", recordDir, err)
+	} else if linked+pruned > 0 {
+		log.Printf("recordings: %d link(s) restored, %d dangling removed in %s", linked, pruned, recordDir)
+	}
+	return recorder.New(in, files, recordDir, recorder.Options{})
 }
 
 // fires once per batch of pushes since the last receive; a push made while

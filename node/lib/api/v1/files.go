@@ -89,7 +89,7 @@ func HTTPUploadFile(h *Handler) httpFunc {
 		// the content's MThd magic decides what's MIDI, not the header (curl
 		// --data-binary labels bodies as form data); only multipart gets a hint
 		if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); strings.HasPrefix(ct, "multipart/") {
-			uploadError(w, http.StatusUnsupportedMediaType, "send the raw file as the body, not a multipart form")
+			writeError(w, http.StatusUnsupportedMediaType, "send the raw file as the body, not a multipart form")
 			return
 		}
 		name := strings.TrimSpace(r.URL.Query().Get("name"))
@@ -108,13 +108,13 @@ func HTTPUploadFile(h *Handler) httpFunc {
 		case r.Context().Err() != nil: // client went away; Put already cleaned up
 			return
 		case errors.As(err, &tooBig) || errors.Is(err, store.ErrTooLarge):
-			uploadError(w, http.StatusRequestEntityTooLarge, err.Error())
+			writeError(w, http.StatusRequestEntityTooLarge, err.Error())
 			return
 		case errors.Is(err, store.ErrBadFormat):
-			uploadError(w, http.StatusUnsupportedMediaType, "not a MIDI file")
+			writeError(w, http.StatusUnsupportedMediaType, "not a MIDI file")
 			return
 		case errors.Is(err, store.ErrInvalid):
-			uploadError(w, http.StatusUnprocessableEntity, err.Error())
+			writeError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		default:
 			log.Printf("files: upload %q: %v", name, err)
@@ -132,9 +132,4 @@ func HTTPUploadFile(h *Handler) httpFunc {
 			log.Printf("files: upload %q: writing response: %v", name, err)
 		}
 	}
-}
-
-func uploadError(w wrt, status int, msg string) {
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }

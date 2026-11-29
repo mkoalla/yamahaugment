@@ -17,6 +17,7 @@ import (
 
 var config settings.Config
 var driver *drivers.Out
+var input drivers.In // nil: recording off
 var stopRuntime func() error
 
 func init() {
@@ -35,6 +36,11 @@ func init() {
 	log.Printf("MIDI device: %s", dev)
 	out = channel.NewDevice(out, dev)
 	driver = &out
+	if input, err = config.FindInPort(); err != nil {
+		log.Printf("recording unavailable: %v", err) // the node still plays
+	} else if input != nil {
+		log.Printf("recording from %q", input)
+	}
 	log.Println("Ready")
 }
 
@@ -76,7 +82,7 @@ func main() {
 	defer midi.CloseDriver()
 	defer stopRuntime() //nolint
 
-	node, err := node.New(driver, config.HttpConfig)
+	node, err := node.New(driver, input, config.HttpConfig)
 	if err != nil {
 		log.Fatal(err)
 	}
