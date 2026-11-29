@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -145,9 +146,13 @@ func (c *Channel) setReader(data *Content) error {
 	if rd.Error() != nil {
 		return rd.Error()
 	}
-	evs, err := newEvents(rd)
+	evs, trim, err := newEvents(rd)
 	if err != nil {
 		return err
+	}
+	if trim.n > 0 {
+		log.Printf("channel: %s: ignored %d stray non-note events after the music ends (latest at %v; damaged file?)",
+			data.Name, trim.n, trim.last.Round(time.Second))
 	}
 	c.events = evs
 	c.loaded = true
@@ -240,7 +245,7 @@ func play(evs *events, out drivers.Out, stop <-chan struct{}, offset time.Durati
 		defer runtime.UnlockOSThread()
 	}
 
-	paced, _ := out.(*PacedOut)
+	dev, _ := out.(*Device)
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	// false if stopped first
@@ -254,6 +259,14 @@ func play(evs *events, out drivers.Out, stop <-chan struct{}, offset time.Durati
 		}
 	}
 	start := time.Now().Add(-offset)
+	// only from the top: resume/seek replay the song's own setup before offset
+	if dev != nil && offset == 0 {
+		settle, err := dev.reset()
+		if err != nil {
+			return err
+		}
+		start = start.Add(settle)
+	}
 	for i := range evs.len() {
 		at, data := evs.time(i), evs.msg(i)
 		if at < offset {
@@ -268,8 +281,8 @@ func play(evs *events, out drivers.Out, stop <-chan struct{}, offset time.Durati
 		if !sleepUntil(start.Add(at)) {
 			return nil
 		}
-		if paced != nil {
-			wait, skip := paced.admit(data)
+		if dev != nil {
+			wait, skip := dev.admit(data)
 			if skip {
 				continue
 			}

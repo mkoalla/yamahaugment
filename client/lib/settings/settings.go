@@ -3,6 +3,7 @@ package settings
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"sync"
@@ -42,24 +43,57 @@ type DriverConfig struct {
 	MIDI       string   `toml:"midi-driver"`
 	SoundFonts []string `toml:"sound-fonts"`
 
-	// pacing for devices slower than the stream (see channel.PacedOut)
+	// what the connected instrument needs (see channel.Device)
+	Buffer BufferConfig `toml:"buffer"`
+	Reset  ResetConfig  `toml:"reset"`
+}
+
+// [driver.buffer]: pacing for a device slower than the stream
+type BufferConfig struct {
 	MaxBytesPerSec uint   `toml:"max-bytes-per-sec"` // 0 = unlimited
 	Overload       string `toml:"overload"`          // wait (default) | drop | warn
 	MaxBacklogMs   *uint  `toml:"max-backlog-ms"`    // default 20
 }
 
-const defaultMaxBacklog = 20 * time.Millisecond
+// [driver.reset]: device state between songs
+type ResetConfig struct {
+	Reset         string `toml:"reset"`           // gm (default) | none: sent before each song
+	ResetSettleMs *uint  `toml:"reset-settle-ms"` // default 100
+	BankSelect    string `toml:"bank-select"`     // standard (default) | keep | strip
+}
 
-func (dc DriverConfig) Pace() (channel.PaceConfig, error) {
-	mode, err := channel.ParseOverload(dc.Overload)
+const (
+	defaultMaxBacklog  = 20 * time.Millisecond
+	defaultResetSettle = 100 * time.Millisecond
+)
+
+func ms(v *uint, def time.Duration) time.Duration {
+	if v == nil {
+		return def
+	}
+	return time.Duration(*v) * time.Millisecond
+}
+
+func (dc DriverConfig) Device() (channel.DeviceConfig, error) {
+	buf, rst := dc.Buffer, dc.Reset
+	mode, err := channel.ParseOverload(buf.Overload)
 	if err != nil {
-		return channel.PaceConfig{}, fmt.Errorf("%w: driver.overload: %w", ErrConfigValidation, err)
+		return channel.DeviceConfig{}, fmt.Errorf("%w: driver.buffer.overload: %w", ErrConfigValidation, err)
 	}
-	backlog := defaultMaxBacklog
-	if dc.MaxBacklogMs != nil {
-		backlog = time.Duration(*dc.MaxBacklogMs) * time.Millisecond
+	reset, err := channel.ParseReset(rst.Reset)
+	if err != nil {
+		return channel.DeviceConfig{}, fmt.Errorf("%w: driver.reset.reset: %w", ErrConfigValidation, err)
 	}
-	return channel.PaceConfig{BytesPerSec: dc.MaxBytesPerSec, MaxBacklog: backlog, Overload: mode}, nil
+	banks, err := channel.ParseBankPolicy(rst.BankSelect)
+	if err != nil {
+		return channel.DeviceConfig{}, fmt.Errorf("%w: driver.reset.bank-select: %w", ErrConfigValidation, err)
+	}
+	return channel.DeviceConfig{
+		Pace:        channel.PaceConfig{BytesPerSec: buf.MaxBytesPerSec, MaxBacklog: ms(buf.MaxBacklogMs, defaultMaxBacklog), Overload: mode},
+		Reset:       reset,
+		ResetSettle: ms(rst.ResetSettleMs, defaultResetSettle),
+		Banks:       banks,
+	}, nil
 }
 
 type NodeConfig struct {
@@ -89,7 +123,7 @@ func (c *Config) LaunchDriverRuntime() (out drivers.Out, stop func() error, err 
 	switch c.Main.Runtime {
 	case Direct:
 		if dc.PortName == "" {
-			return nil, nil, fmt.Errorf("%w: runtime %q requires driver.port", ErrConfigValidation, Direct)
+			return nil, nil, fmt.Errorf("%w: runtime %q requires driver.port-name", ErrConfigValidation, Direct)
 		}
 		// wait anyway: the device may be switched on after we start
 		if out, err = awaitOutPort(dc.PortName, nil); err != nil {
@@ -165,10 +199,15 @@ func Decode(path string, conf *Config) (toml.MetaData, error) {
 	if err != nil {
 		return md, fmt.Errorf("%w: %w", ErrConfigValidation, err)
 	}
+	// unknown keys would otherwise silently fall back to defaults (e.g. a
+	// [driver] key that belongs under [driver.buffer])
+	for _, k := range md.Undecoded() {
+		log.Printf("settings: %s: ignoring unknown key %q", path, k.String())
+	}
 	if conf.HttpConfig.QueueSize == 0 || conf.HttpConfig.SongCache == 0 {
 		return md, fmt.Errorf("%w: queue and cache must be at least 1", ErrConfigValidation)
 	}
-	if _, err := conf.Driver.Pace(); err != nil {
+	if _, err := conf.Driver.Device(); err != nil {
 		return md, err
 	}
 	return md, nil

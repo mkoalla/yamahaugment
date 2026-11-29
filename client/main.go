@@ -31,11 +31,9 @@ func init() {
 		log.Fatal(err)
 	}
 	stopRuntime = stop
-	pace, _ := config.Driver.Pace() // validated by Decode
-	if pace.BytesPerSec > 0 {
-		log.Printf("MIDI pacing: %d B/s, max backlog %v, overload=%s", pace.BytesPerSec, pace.MaxBacklog, pace.Overload)
-	}
-	out = channel.NewPacedOut(out, pace)
+	dev, _ := config.Driver.Device() // validated by Decode
+	log.Printf("MIDI device: %s", dev)
+	out = channel.NewDevice(out, dev)
 	driver = &out
 	log.Println("Ready")
 }
