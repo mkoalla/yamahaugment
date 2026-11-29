@@ -1,9 +1,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 	compiled_drv "yamanode/drivers"
 	"yamanode/lib"
 	"yamanode/lib/channel"
@@ -81,13 +86,43 @@ func RunDefaultTrack() error {
 }
 
 func main() {
-	defer midi.CloseDriver()
-	defer stopRuntime() //nolint
+	ctx, unhook := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer unhook()
 
 	recOpts := config.MidiDevice.Recording.RecorderOptions()
-	node, err := node.New(driver, input, recOpts, config.HttpConfig)
+	n, err := node.New(driver, input, recOpts, config.HttpConfig)
 	if err != nil {
 		log.Fatal(err)
 	}
-	node.Start()
+	served := make(chan error, 1)
+	if n != nil {
+		go func() { served <- n.Start() }()
+	}
+	select {
+	case <-ctx.Done():
+		unhook() // default signal handling again: a second Ctrl-C kills at once
+		log.Println("shutting down (Ctrl-C again to force)")
+	case err := <-served: // e.g. the port was taken
+		log.Printf("http server stopped: %v", err)
+		shutdown(n)
+		os.Exit(1) // a failure, so a supervisor (systemd) sees it
+	}
+	shutdown(n)
+}
+
+// order: HTTP, player (notes released), a running recording (saved), then the
+// MIDI runtime and driver
+func shutdown(n node.EdgeNode) {
+	if n != nil {
+		httpCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := n.Stop(httpCtx); err != nil && !errors.Is(err, node.ErrNodeUnstarted) {
+			log.Printf("shutdown: http: %v", err)
+		}
+		cancel()
+	}
+	if err := stopRuntime(); err != nil {
+		log.Printf("shutdown: runtime: %v", err)
+	}
+	midi.CloseDriver()
+	log.Println("shutdown: done")
 }

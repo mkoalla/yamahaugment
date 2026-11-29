@@ -47,6 +47,8 @@ type songDone struct {
 type queueWorker struct {
 	handler  *Handler
 	ctx      context.Context
+	cancel   context.CancelFunc // ends run(), which halts the current song
+	exited   chan struct{}      // closed when run() has returned
 	cmds     chan command
 	done     chan songDone              // play goroutines report here
 	snapshot atomic.Pointer[api.Player] // republished after every step
@@ -76,8 +78,21 @@ func InitPlayerWorker(h *Handler) {
 	if h.worker != nil {
 		panic("player worker already initialized")
 	}
-	h.worker = newWorker(h, context.Background())
-	go h.worker.run()
+	ctx, cancel := context.WithCancel(context.Background())
+	w := newWorker(h, ctx)
+	w.cancel, w.exited = cancel, make(chan struct{})
+	h.worker = w
+	go func() {
+		w.run()
+		close(w.exited)
+	}()
+}
+
+// for shutdown: stops the worker and waits until it has halted the current song
+// (All Notes Off, pedals released)
+func (w *queueWorker) shutdown() {
+	w.cancel()
+	<-w.exited
 }
 
 func (w *queueWorker) run() {

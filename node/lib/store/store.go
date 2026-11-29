@@ -433,3 +433,28 @@ func (d *Disk) Path(id string) (string, error) {
 	}
 	return p, nil
 }
+
+// for startup, before anything is created: deletes every file in .staging. One
+// process owns a store directory, so whatever is there is from an earlier run
+// that crashed or was killed mid-upload or mid-recording
+func (d *Disk) SweepStaging() (int, error) {
+	d.mx.Lock()
+	defer d.mx.Unlock()
+	ents, err := os.ReadDir(d.staging)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var errs []error
+	for _, e := range ents {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(d.staging, e.Name())); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		n++
+	}
+	return n, errors.Join(errs...)
+}

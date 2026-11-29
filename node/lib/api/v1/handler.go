@@ -3,6 +3,7 @@ package v1
 import (
 	"container/list"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -48,6 +49,11 @@ func NewHandler(driver *drivers.Out, in drivers.In, recOpts recorder.Options, co
 	files, err := store.NewDisk(songsDir, channel.MIDIFormat, 0) // size limit is per route (uploads)
 	if err != nil {
 		return nil, fmt.Errorf("file store: %w", err)
+	}
+	if n, err := files.SweepStaging(); err != nil {
+		log.Printf("store: sweeping %s/.staging: %v", songsDir, err)
+	} else if n > 0 {
+		log.Printf("store: removed %d leftover staging file(s) from an earlier run", n)
 	}
 	if n, failed, err := store.Import(context.Background(), files, manualDir); err != nil {
 		return nil, fmt.Errorf("importing %s: %w", manualDir, err)
@@ -251,4 +257,21 @@ func deviceOf(driver *drivers.Out) *channel.Device {
 	}
 	d, _ := (*driver).(*channel.Device)
 	return d
+}
+
+// for shutdown, after HTTP has stopped: release the instrument first, then save
+// a running take last, so everything else is already unloaded while it writes.
+// A save isn't time-limited; if it ever outlasted the OS's stop timeout, the
+// process is killed and the take lost, like before graceful shutdown existed
+func (h *Handler) Close() {
+	if h.worker != nil {
+		h.worker.shutdown()
+		log.Println("shutdown: player stopped, notes released")
+	}
+	if h.rec != nil && h.rec.Recording() {
+		log.Println("shutdown: saving the running recording")
+		if err := h.rec.Stop(); err != nil && !errors.Is(err, recorder.ErrNotRecording) {
+			log.Printf("shutdown: recording: %v", err)
+		}
+	}
 }

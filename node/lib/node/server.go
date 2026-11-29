@@ -22,7 +22,7 @@ var (
 )
 
 type EdgeNode interface {
-	Start()
+	Start() error // blocks; returns http.ErrServerClosed after Stop
 	Await() error
 	Available() bool
 	Stop(context.Context) error
@@ -31,6 +31,7 @@ type EdgeNode interface {
 type Node struct {
 	EdgeNode
 	server    *http.Server
+	handler   *api.Handler
 	res       chan error
 	available atomic.Bool
 }
@@ -41,17 +42,26 @@ func (n *Node) Await() error {
 func (n *Node) Available() bool {
 	return n.available.Load()
 }
-func (n *Node) Start() {
+func (n *Node) Start() error {
 	if !n.available.CompareAndSwap(false, true) {
-		return
+		return nil
 	}
-	lib.Drain(n.res, n.server.ListenAndServe())
+	err := n.server.ListenAndServe()
+	lib.Drain(n.res, err)
+	return err
 }
+
+// stops HTTP (waiting for in-flight requests until ctx expires), then the
+// handler: player first, a running recording saved last
 func (n *Node) Stop(ctx context.Context) error {
-	if !n.available.CompareAndSwap(true, false) {
-		return ErrNodeUnstarted //not started
+	var err error
+	if n.available.CompareAndSwap(true, false) {
+		err = n.server.Shutdown(ctx)
+	} else {
+		err = ErrNodeUnstarted
 	}
-	return n.server.Shutdown(ctx)
+	n.handler.Close()
+	return err
 }
 
 // in may be nil: recording is then unavailable
@@ -76,6 +86,7 @@ func New(driver *drivers.Out, in drivers.In, recOpts recorder.Options, config se
 			// overall read timeout, so slow uploads on a LAN still finish
 			ReadHeaderTimeout: 10 * time.Second,
 		},
-		res: make(chan error),
+		handler: r,
+		res:     make(chan error),
 	}, nil
 }
