@@ -33,6 +33,8 @@ func init() {
 	}
 	stopRuntime = stop
 	dev, _ := config.Driver.Device() // validated by Decode
+	dev.MaxVelocity = config.MidiDevice.Output.MaxVelocity()
+	dev.MaxRecordingVelocity = config.MidiDevice.Output.MaxRecordingVelocity()
 	log.Printf("MIDI device: %s", dev)
 	out = channel.NewDevice(out, dev)
 	driver = &out

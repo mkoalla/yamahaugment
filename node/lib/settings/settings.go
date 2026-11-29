@@ -115,9 +115,39 @@ type HttpConfig struct {
 	Limits     LimitsConfig `toml:"limits"`
 }
 type Config struct {
-	Main       MainConfig   `toml:"main"`
-	Driver     DriverConfig `toml:"driver"`
-	HttpConfig HttpConfig   `toml:"http"`
+	Main       MainConfig       `toml:"main"`
+	MidiDevice MidiDeviceConfig `toml:"midi-device"`
+	Driver     DriverConfig     `toml:"driver"`
+	HttpConfig HttpConfig       `toml:"http"`
+}
+
+// [midi-device]: how the node treats the instrument's signals
+type MidiDeviceConfig struct {
+	Output    MidiOutputConfig    `toml:"output"`
+	Recording MidiRecordingConfig `toml:"recording"`
+}
+
+// [midi-device.output]
+type MidiOutputConfig struct {
+	VolumeNormalize    *uint `toml:"volume-normalize"`    // 0-127 velocity ceiling, scaled live; default 127 (untouched)
+	RecordingNormalize *uint `toml:"recording-normalize"` // the same for recordings; default 127
+}
+
+func velocityOr127(v *uint) uint8 {
+	if v == nil {
+		return 127
+	}
+	return uint8(*v)
+}
+
+func (o MidiOutputConfig) MaxVelocity() uint8          { return velocityOr127(o.VolumeNormalize) }
+func (o MidiOutputConfig) MaxRecordingVelocity() uint8 { return velocityOr127(o.RecordingNormalize) }
+
+// [midi-device.recording]: read but NOT used yet; the recorder still runs on
+// recorder.Options defaults (1s pad, 1min silence, 1h max)
+type MidiRecordingConfig struct {
+	EndsPaddingMs   *uint `toml:"ends-padding-ms"`
+	StopOnSilenceMs *uint `toml:"stop-on-silence-ms"`
 }
 
 // starts the runtime (if any) and waits for its out port; call stop() on shutdown
@@ -217,6 +247,14 @@ func Decode(path string, conf *Config) (toml.MetaData, error) {
 	}
 	if _, err := conf.Driver.Device(); err != nil {
 		return md, err
+	}
+	for key, v := range map[string]*uint{
+		"volume-normalize":    conf.MidiDevice.Output.VolumeNormalize,
+		"recording-normalize": conf.MidiDevice.Output.RecordingNormalize,
+	} {
+		if v != nil && *v > 127 {
+			return md, fmt.Errorf("%w: midi-device.output.%s: %d is outside 0-127", ErrConfigValidation, key, *v)
+		}
 	}
 	return md, nil
 }

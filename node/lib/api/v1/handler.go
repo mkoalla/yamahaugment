@@ -32,6 +32,7 @@ type Handler struct {
 	worker     *queueWorker
 	files      store.Store
 	rec        *recorder.Recorder // nil: no input port, /record answers 503
+	device     *channel.Device    // nil: output not wrapped, /volume answers 503
 }
 
 // relative to the working directory, like every other data path
@@ -67,6 +68,7 @@ func NewHandler(driver *drivers.Out, in drivers.In, config settings.HttpConfig) 
 		qsubscribe: make(chan struct{}, 1),
 		files:      files,
 		rec:        newRecorder(in, files),
+		device:     deviceOf(driver),
 	}, nil
 }
 
@@ -232,4 +234,13 @@ func (h *Handler) Clear() *api.QueueChangeResponse {
 	defer h.mx.Unlock()
 	h.queue.Init()
 	return h.newAPICCR()
+}
+
+// the live-adjustable wrapper main puts around the out port
+func deviceOf(driver *drivers.Out) *channel.Device {
+	if driver == nil {
+		return nil
+	}
+	d, _ := (*driver).(*channel.Device)
+	return d
 }

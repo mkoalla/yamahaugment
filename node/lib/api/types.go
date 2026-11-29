@@ -37,8 +37,9 @@ type Song struct {
 	Name     string        `json:"name,omitempty"`
 	Duration time.Duration `json:"duration,omitempty"`
 
-	Path   string         `json:"-"` // what the channel opens, relative to data/
-	Source lib.SourceType `json:"-"`
+	Path      string         `json:"-"` // what the channel opens, relative to data/
+	Source    lib.SourceType `json:"-"`
+	Recording bool           `json:"-"` // store source "recording": its own velocity limit
 }
 
 type QueueChangeResponse struct {
@@ -73,6 +74,18 @@ type Player struct {
 
 // GET /files, POST /files/new; defined by the store, which stays free of project imports
 type FileMetadata = store.Meta
+
+// GET /volume, and the response to PATCH /volume
+type Volume struct {
+	Max        uint8 `json:"max"`        // note-on velocity ceiling, 0-127; scaled live (velocity*max/127)
+	Recordings uint8 `json:"recordings"` // the same, for songs recorded on this node
+}
+
+// PATCH /volume body: either field or both, each 0-127
+type VolumePatch struct {
+	Max        *int `json:"max"`
+	Recordings *int `json:"recordings"`
+}
 
 // GET /record
 type RecordStatus struct {

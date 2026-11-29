@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"yamanode/lib"
 	"yamanode/lib/api"
+	"yamanode/lib/recorder"
 	"yamanode/lib/store"
 )
 
@@ -147,11 +148,12 @@ func (h *Handler) resolveSongs(req []api.Song) ([]api.Song, int, *unresolved) {
 			return nil, http.StatusInternalServerError, &unresolved{Error: "file store misconfigured", IDs: []string{s.ID}}
 		}
 		out = append(out, api.Song{
-			ID:       meta.ID,
-			Name:     meta.Name,
-			Duration: meta.Duration,
-			Path:     rel,
-			Source:   lib.ContentFile,
+			ID:        meta.ID,
+			Name:      meta.Name,
+			Duration:  meta.Duration,
+			Path:      rel,
+			Source:    lib.ContentFile,
+			Recording: meta.Source == recorder.Source,
 		})
 	}
 	if len(missing) > 0 {

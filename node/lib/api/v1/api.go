@@ -25,6 +25,13 @@ func (h *Handler) InitRoutes() {
 			r.Post("/remove-at", HTTPRemoveAtQueue(h))
 		})
 
+		r.With(
+			EnforceBodyLimitsKB(h.config.Limits.BodyPreferKB),
+		).Route("/volume", func(r chi.Router) {
+			r.Get("/", HTTPGetVolume(h))
+			r.Patch("/", HTTPSetVolume(h))
+		})
+
 		r.Route("/record", func(r chi.Router) {
 			r.Get("/", HTTPRecordStatus(h))
 			r.Post("/start", HTTPRecordStart(h))
