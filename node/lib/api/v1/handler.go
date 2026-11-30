@@ -12,6 +12,7 @@ import (
 	"yamanode/lib"
 	"yamanode/lib/api"
 	"yamanode/lib/channel"
+	"yamanode/lib/portwatch"
 	"yamanode/lib/recorder"
 	"yamanode/lib/settings"
 	"yamanode/lib/store"
@@ -34,6 +35,18 @@ type Handler struct {
 	files      store.Store
 	rec        *recorder.Recorder // nil: no input port, /record answers 503
 	device     *channel.Device    // nil: output not wrapped, /volume answers 503
+	gate       *deviceGate        // the MIDI output's state, shared by every gated route
+	ports      PortStatus         // nil: no port watch
+
+	restart       chan struct{}   // POST /restart; 1-slot, read by main
+	closing       context.Context // canceled by CancelUploads
+	cancelUploads context.CancelFunc
+}
+
+// the port watch (portwatch.Watcher), as the API uses it
+type PortStatus interface {
+	Check() error               // the output's state now
+	Status() []portwatch.Report // every port, as of the last check
 }
 
 // relative to the working directory, like every other data path
@@ -45,7 +58,9 @@ const (
 )
 
 // in may be nil (recording off); recOpts come from [midi-device.recording]
-func NewHandler(driver *drivers.Out, in drivers.In, recOpts recorder.Options, config settings.HttpConfig) (*Handler, error) {
+// ports: the port watch; every route but /files and /health answers 503 once
+// its Check fails. nil: never gated
+func NewHandler(driver *drivers.Out, in drivers.In, recOpts recorder.Options, config settings.HttpConfig, ports PortStatus) (*Handler, error) {
 	files, err := store.NewDisk(songsDir, channel.MIDIFormat, 0) // size limit is per route (uploads)
 	if err != nil {
 		return nil, fmt.Errorf("file store: %w", err)
@@ -67,15 +82,21 @@ func NewHandler(driver *drivers.Out, in drivers.In, recOpts recorder.Options, co
 		chs = append(chs, channel.New(driver))
 	}
 	ttl := time.Second * time.Duration(config.Limits.CacheExpirySeconds)
+	closing, cancelUploads := context.WithCancel(context.Background())
 	return &Handler{
-		Mux:        chi.NewRouter(),
-		queue:      list.New(),
-		config:     config,
-		channels:   newChannelCache(chs, ttl),
-		qsubscribe: make(chan struct{}, 1),
-		files:      files,
-		rec:        newRecorder(in, files, recOpts),
-		device:     deviceOf(driver),
+		closing:       closing,
+		cancelUploads: cancelUploads,
+		Mux:           chi.NewRouter(),
+		queue:         list.New(),
+		config:        config,
+		channels:      newChannelCache(chs, ttl),
+		qsubscribe:    make(chan struct{}, 1),
+		files:         files,
+		rec:           newRecorder(in, files, recOpts),
+		device:        deviceOf(driver),
+		gate:          newDeviceGate(ports),
+		ports:         ports,
+		restart:       make(chan struct{}, 1),
 	}, nil
 }
 
@@ -263,6 +284,14 @@ func deviceOf(driver *drivers.Out) *channel.Device {
 // a running take last, so everything else is already unloaded while it writes.
 // A save isn't time-limited; if it ever outlasted the OS's stop timeout, the
 // process is killed and the take lost, like before graceful shutdown existed
+// Restarts delivers POST /restart requests; whoever reads it restarts the node
+func (h *Handler) Restarts() <-chan struct{} { return h.restart }
+
+// CancelUploads aborts uploads still receiving their body, before a restart's
+// Shutdown, so a slow client can't hold it up. A plain shutdown doesn't call
+// it: uploads get Shutdown's grace period to finish
+func (h *Handler) CancelUploads() { h.cancelUploads() }
+
 func (h *Handler) Close() {
 	if h.worker != nil {
 		h.worker.shutdown()

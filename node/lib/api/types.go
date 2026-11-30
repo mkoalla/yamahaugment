@@ -112,6 +112,28 @@ type RecordTake struct {
 	Error   string        `json:"error,omitempty"`
 }
 
+// GET|HEAD /health: 200 while the MIDI output is usable, else 503
+type Health struct {
+	OK     bool          `json:"ok"` // = Driver.OK: everything else only reports
+	Player Player        `json:"player"`
+	Record *RecordStatus `json:"record"` // null: no input port
+	Driver DriverHealth  `json:"driver"`
+}
+
+type DriverHealth struct {
+	OK    bool         `json:"ok"`              // false stays false until the node restarts
+	Error string       `json:"error,omitempty"` // why the device routes answer 503
+	Ports []DriverPort `json:"ports"`           // as of the last check
+}
+
+type DriverPort struct {
+	Name      string `json:"name"`
+	Direction string `json:"direction"` // out | in
+	Exists    bool   `json:"exists"`
+	Connected bool   `json:"connected"`         // an input is connected only during a take
+	Problem   string `json:"problem,omitempty"` // e.g. disconnected
+}
+
 // POST /record/start, /record/stop, /record/cancel: always 200 unless recording
 // is unavailable (503) or saving failed (500)
 type RecordResult struct {
