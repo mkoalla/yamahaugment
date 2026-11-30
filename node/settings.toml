@@ -1,6 +1,7 @@
 [main]
 runtime = "direct"          # midi bridge
 default-track = "track.mid"
+autorestart = true # fatal cases, such as the port disconnecting
 
 [http.node]
 port = 33330

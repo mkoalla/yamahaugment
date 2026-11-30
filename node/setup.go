@@ -29,6 +29,7 @@ type app struct {
 	dev         *channel.Device
 	in          drivers.In // nil: recording off
 	outErr      error      // the out port couldn't be found or opened: the API answers 503
+	outAbsent   bool       // outErr: it wasn't listed at all
 	stopRuntime func() error
 }
 
@@ -53,7 +54,7 @@ func (a *app) openOutput() error {
 	out, stop, err := a.config.LaunchDriverRuntime()
 	switch {
 	case errors.Is(err, settings.ErrLoadingRuntime): // no port: run on, answering 503
-		out, stop = a.noOutput(err)
+		out, stop = a.noOutput(err, true)
 	case err != nil: // settings mistakes stay fatal
 		return err
 	default:
@@ -61,7 +62,7 @@ func (a *app) openOutput() error {
 		// so the port watch can identify it (and see it die) before anything plays
 		if err := out.Open(); err != nil {
 			_ = stop()
-			out, stop = a.noOutput(fmt.Errorf("opening %q: %w", out, err))
+			out, stop = a.noOutput(fmt.Errorf("opening %q: %w", out, err), false)
 		}
 	}
 	a.stopRuntime = stop
@@ -85,7 +86,7 @@ func (a *app) openOutput() error {
 func (a *app) watcher() *portwatch.Watcher {
 	w := portwatch.New(portPollInterval)
 	if a.outErr != nil {
-		w.Missing(a.config.OutPortName(), true, a.outErr)
+		w.Missing(a.config.OutPortName(), true, a.outErr, a.outAbsent)
 	} else {
 		w.Track(a.dev, true, true)
 	}
@@ -97,9 +98,10 @@ func (a *app) watcher() *portwatch.Watcher {
 
 // the stand-in when the out port is missing: the node still starts, with every
 // route but /files and /health answering 503 until it's restarted
-func (a *app) noOutput(err error) (drivers.Out, func() error) {
+// absent: not listed at all (rather than refusing to open)
+func (a *app) noOutput(err error, absent bool) (drivers.Out, func() error) {
 	log.Printf("WARNING: no MIDI output: %v", err)
-	a.outErr = err
+	a.outErr, a.outAbsent = err, absent
 	return channel.NoPort{}, func() error { return nil }
 }
 

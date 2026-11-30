@@ -38,6 +38,7 @@ var (
 type MainConfig struct {
 	Runtime      Runtime `toml:"runtime"`
 	DefaultTrack string  `toml:"default-track"`
+	AutoRestart  bool    `toml:"autorestart"` // restart once a lost (or never found) out port is back
 }
 type DriverConfig struct {
 	PortName   string   `toml:"port-name"`    // direct: out port name (substring match)

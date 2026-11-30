@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +33,12 @@ type Watcher struct {
 	interval time.Duration
 	mx       sync.Mutex
 	ports    []*watched
+
+	// AutoRestart
+	restart func()
+	match   string // "": restart at once
+	absent  bool   // the output has been seen gone (or lost) since startup
+	fired   bool
 }
 
 func New(interval time.Duration) *Watcher { return &Watcher{interval: interval} }
@@ -57,13 +64,29 @@ func (w *Watcher) Track(port Port, out, held bool) {
 	w.ports = append(w.ports, p)
 }
 
-// Missing records a port that couldn't be found or opened at startup: it's
-// reported with err as its problem and, if held, fails Check, for good (nothing
-// reconnects). name: what it was looked up by
-func (w *Watcher) Missing(name string, held bool, err error) {
+// Missing records an out port that couldn't be found or opened at startup:
+// it's reported with err as its problem and, if held, fails Check, for good
+// (nothing reconnects). name: what it was looked up by. absent: it wasn't
+// listed (rather than listed but refusing to open), so its appearing is news
+func (w *Watcher) Missing(name string, held bool, err error, absent bool) {
 	w.mx.Lock()
 	defer w.mx.Unlock()
 	w.ports = append(w.ports, &watched{full: name, out: true, held: held, gone: true, err: "not found at startup: " + err.Error()})
+	w.absent = w.absent || absent
+}
+
+// AutoRestart calls restart (once) from the poll when a held port has failed
+// and is back: an out port whose name contains match is listed again after
+// having been seen gone. A port that was lost while running counts as gone,
+// as it may have come back between two polls. match "": restart as soon as a
+// held port is lost while running (the runtime creates the port itself, so
+// only a restart brings it back); a port missing at startup then never
+// restarts, since starting failed already. A port that is listed but wouldn't
+// open never restarts either: it would fail the same way
+func (w *Watcher) AutoRestart(match string, restart func()) {
+	w.mx.Lock()
+	defer w.mx.Unlock()
+	w.match, w.restart = match, restart
 }
 
 // Run checks every interval until ctx is done
@@ -80,8 +103,53 @@ func (w *Watcher) Run(ctx context.Context) {
 		for _, p := range w.ports {
 			p.check()
 		}
+		w.autoRestart()
 		w.mx.Unlock()
 	}
+}
+
+// caller holds w.mx
+func (w *Watcher) autoRestart() {
+	if w.restart == nil || w.fired {
+		return
+	}
+	var lost, failing bool
+	for _, p := range w.ports {
+		if p.held && p.err != "" {
+			failing = true
+			lost = lost || !p.gone
+		}
+	}
+	if !failing {
+		return
+	}
+	w.absent = w.absent || lost
+	if w.match == "" {
+		if lost {
+			w.fire("the runtime's port was lost; restarting to relaunch it")
+		}
+		return
+	}
+	ports, err := drivers.Outs() // only while failing: a listing costs a new ALSA client
+	if err != nil {
+		log.Printf("port watch: autorestart: listing out ports: %v", err)
+		return
+	}
+	for _, o := range ports {
+		if strings.Contains(o.String(), w.match) {
+			if w.absent {
+				w.fire(fmt.Sprintf("%q is back; restarting", o.String()))
+			}
+			return
+		}
+	}
+	w.absent = true
+}
+
+func (w *Watcher) fire(why string) {
+	w.fired = true
+	log.Printf("autorestart: %s", why)
+	w.restart()
 }
 
 // Check re-probes the held ports now and returns the first problem, for callers

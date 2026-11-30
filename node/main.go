@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"time"
 	"yamanode/lib/node"
+	"yamanode/lib/portwatch"
+	"yamanode/lib/settings"
 
 	"gitlab.com/gomidi/midi/v2"
 )
@@ -18,11 +20,15 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+
 	ctx, unhook := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer unhook()
+
 	watchCtx, stopWatch := context.WithCancel(ctx)
 	defer stopWatch()
+
 	watch := a.watcher()
+	autoRestart := setupAutoRestart(a.config, watch)
 	go watch.Run(watchCtx)
 
 	recOpts := a.config.MidiDevice.Recording.RecorderOptions()
@@ -31,26 +37,38 @@ func main() {
 		a.shutdown(nil)
 		log.Fatal(err)
 	}
+
 	served := make(chan error, 1)
 	var restart <-chan struct{} // nil without HTTP: never fires
 	if n != nil {
 		go func() { served <- n.Start() }()
 		restart = n.Restarts()
 	}
+
+	// OK
 	log.Println("Node Ready")
+
+	// shuts down as for SIGTERM, except uploads are canceled, then runs again
+	restartNow := func() {
+		unhook()
+		log.Println("restarting (Ctrl-C to abort)")
+		stopWatch()
+		if n != nil {
+			n.CancelUploads()
+		}
+		a.shutdown(n)
+		err := reexec()
+		log.Fatalf("restart: %v", err) // only reached if exec failed
+	}
 
 	select {
 	case <-ctx.Done():
 		unhook() // default signal handling again: a second Ctrl-C kills at once
 		log.Println("shutting down (Ctrl-C again to force)")
 	case <-restart:
-		unhook()
-		log.Println("restarting (Ctrl-C to abort)")
-		stopWatch()
-		n.CancelUploads()
-		a.shutdown(n)
-		err := reexec()
-		log.Fatalf("restart: %v", err) // only reached if exec failed
+		restartNow()
+	case <-autoRestart:
+		restartNow()
 	case err := <-served: // e.g. the port was taken
 		log.Printf("http server stopped: %v", err)
 		a.shutdown(n)
@@ -58,6 +76,25 @@ func main() {
 	}
 	stopWatch()
 	a.shutdown(n)
+}
+
+func setupAutoRestart(cfg settings.Config, watch *portwatch.Watcher) (ch chan struct{}) {
+	ch = make(chan struct{}, 1) // POST /restart has its own
+	if !cfg.Main.AutoRestart {
+		return
+	}
+
+	match := cfg.Driver.PortName // direct: wait for the device's port
+	if cfg.Main.Runtime != settings.Direct {
+		match = "" // the runtime makes its port: restarting relaunches it
+	}
+	watch.AutoRestart(match, func() {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	})
+	return
 }
 
 // replaces this process with a fresh run of the same binary: same pid (systemd
