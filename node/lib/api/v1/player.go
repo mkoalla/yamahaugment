@@ -248,8 +248,13 @@ func (w *queueWorker) start(offset time.Duration) {
 		return
 	}
 	if dev := w.handler.device; offset == 0 && dev != nil && w.cur != nil && !w.cur.Recording {
-		if med, t := w.ch.VelocityMedian(), dev.TargetVelocity(); t > 0 && med > t {
-			log.Printf("volume: %s median velocity %d above target %d: scaled ×%.2f", w.cur.Name, med, t, float64(t)/float64(med))
+		med := w.ch.VelocityMedian()
+		switch tlo, thi := dev.TargetMedianRange(); {
+		case med == 0:
+		case med > thi:
+			log.Printf("volume: %s median velocity %d above %d: scaled ×%.2f", w.cur.Name, med, thi, float64(thi)/float64(med))
+		case med < tlo:
+			log.Printf("volume: %s median velocity %d below %d: scaled ×%.2f", w.cur.Name, med, tlo, float64(tlo)/float64(med))
 		}
 	}
 	w.gen++

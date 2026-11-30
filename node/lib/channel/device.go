@@ -130,9 +130,12 @@ type DeviceConfig struct {
 	Banks                BankPolicy
 	MaxVelocity          uint8 // note-on velocities scale by MaxVelocity/127; 127 = untouched, 0 = mute
 	MaxRecordingVelocity uint8 // the same, for recordings (already at the player's own level)
-	// songs (not recordings) whose median note-on velocity is above this are
-	// scaled by target/median before MaxVelocity; quieter ones are untouched. 0 = off
-	TargetVelocity   uint8
+	// songs (not recordings) whose median note-on velocity is outside
+	// [TargetMedianMin, TargetMedianMax] are scaled by bound/median, before
+	// MaxVelocity: down when above the max, up when below the min. min 0 = no
+	// floor; max 127 = no ceiling (max 0, the zero value, also means no ceiling)
+	TargetMedianMin  uint8
+	TargetMedianMax  uint8
 	MaxChannelVolume uint8 // CC 7 values above this are clamped to it; 127 = off
 	// program change remaps (GM program -> replacement), fixed at startup. the
 	// drum channel (MIDI 10) is never remapped: there programs pick a drum kit
@@ -144,8 +147,8 @@ func (c DeviceConfig) String() string {
 	if c.Pace.BytesPerSec > 0 {
 		pace = fmt.Sprintf("%d B/s, max backlog %v, overload=%s", c.Pace.BytesPerSec, c.Pace.MaxBacklog, c.Pace.Overload)
 	}
-	return fmt.Sprintf("pacing %s | reset=%s (settle %v) | bank-select=%s | max velocity %d (recordings %d), target median %d, channel volume max %d",
-		pace, c.Reset, c.ResetSettle, c.Banks, c.MaxVelocity, c.MaxRecordingVelocity, c.TargetVelocity, c.MaxChannelVolume)
+	return fmt.Sprintf("pacing %s | reset=%s (settle %v) | bank-select=%s | max velocity %d (recordings %d), target median range %s, channel volume max %d",
+		pace, c.Reset, c.ResetSettle, c.Banks, c.MaxVelocity, c.MaxRecordingVelocity, fmt.Sprintf("[%d,%d]", c.TargetMedianMin, c.TargetMedianMax), c.MaxChannelVolume)
 }
 
 // Device wraps the out port with what the instrument needs, so every send goes
@@ -165,10 +168,10 @@ type Device struct {
 	loggedBanks map[uint8]bool // dropped MSBs already logged since the last reset
 
 	// live: read on every note-on. which one applies is set per song by play()
-	maxVel, maxRecVel atomic.Uint32
-	recording         atomic.Bool
-	target, median    atomic.Uint32 // median: of the song playing, set by play()
-	maxChVol          atomic.Uint32
+	maxVel, maxRecVel  atomic.Uint32
+	recording          atomic.Bool
+	tMin, tMax, median atomic.Uint32 // median: of the song playing, set by play()
+	maxChVol           atomic.Uint32
 
 	programs [128]uint8 // identity unless remapped; read-only after NewDevice
 }
@@ -179,7 +182,7 @@ func NewDevice(out drivers.Out, cfg DeviceConfig) *Device {
 	d := &Device{Out: out, cfg: cfg, loggedBanks: map[uint8]bool{}}
 	d.maxVel.Store(uint32(min(cfg.MaxVelocity, 127)))
 	d.maxRecVel.Store(uint32(min(cfg.MaxRecordingVelocity, 127)))
-	d.target.Store(uint32(min(cfg.TargetVelocity, 127)))
+	d.SetTargetMedianRange(cfg.TargetMedianMin, cfg.TargetMedianMax)
 	d.maxChVol.Store(uint32(min(cfg.MaxChannelVolume, 127)))
 	for i := range d.programs {
 		d.programs[i] = uint8(i)
@@ -192,11 +195,22 @@ func NewDevice(out drivers.Out, cfg DeviceConfig) *Device {
 	return d
 }
 
-func (d *Device) TargetVelocity() uint8   { return uint8(d.target.Load()) }
+func (d *Device) TargetMedianRange() (lo, hi uint8) {
+	return uint8(d.tMin.Load()), uint8(d.tMax.Load())
+}
 func (d *Device) MaxChannelVolume() uint8 { return uint8(d.maxChVol.Load()) }
 
-// live, like the velocity limits. target 0 = off; channel volume 127 = off
-func (d *Device) SetTargetVelocity(v uint8)   { d.target.Store(uint32(min(v, 127))) }
+// live, like the velocity limits. [0,127] = off; hi 0 is taken as 127, and a
+// lo above hi is lowered to it
+func (d *Device) SetTargetMedianRange(lo, hi uint8) {
+	if hi == 0 || hi > 127 {
+		hi = 127
+	}
+	d.tMin.Store(uint32(min(lo, hi)))
+	d.tMax.Store(uint32(hi))
+}
+
+// channel volume 127 = off
 func (d *Device) SetMaxChannelVolume(v uint8) { d.maxChVol.Store(uint32(min(v, 127))) }
 
 func (d *Device) MaxVelocity() uint8          { return uint8(d.maxVel.Load()) }
@@ -212,18 +226,25 @@ func (d *Device) playing(recording bool, median uint8) {
 	d.median.Store(uint32(median))
 }
 
-// the target's factor for the song playing: target/median when its median is
-// above the target (never for recordings), else 1. as num/den
+// the target range's factor for the song playing, as num/den: max/median when
+// its median is above the range, min/median when below, else 1. never for
+// recordings or songs without notes
 func (d *Device) targetFactor() (num, den uint32) {
-	t, med := d.target.Load(), d.median.Load()
-	if t == 0 || med <= t || d.recording.Load() {
+	med := d.median.Load()
+	if med == 0 || d.recording.Load() {
 		return 1, 1
 	}
-	return t, med
+	if hi := d.tMax.Load(); med > hi {
+		return hi, med
+	}
+	if lo := d.tMin.Load(); med < lo {
+		return lo, med
+	}
+	return 1, 1
 }
 
-// note-on velocity v becomes v*(target/median)*(max/127), rounded, but never
-// below 1 (a velocity of 0 means note-off). max 0 mutes: note-ons are dropped,
+// note-on velocity v becomes v*(bound/median)*(max/127), rounded, kept within
+// 1-127 (a velocity of 0 means note-off). max 0 mutes: note-ons are dropped,
 // note-offs still go out so nothing hangs. never mutates data, which belongs
 // to the caller
 func (d *Device) scaleVelocity(data []byte) ([]byte, bool) {
@@ -241,7 +262,7 @@ func (d *Device) scaleVelocity(data []byte) ([]byte, bool) {
 	if m >= 127 && num == den {
 		return data, true
 	}
-	v := (uint32(data[2])*num + den/2) / den
+	v := min((uint32(data[2])*num+den/2)/den, 127) // a boost can overshoot
 	if m < 127 {
 		v = (v*m + 63) / 127
 	}

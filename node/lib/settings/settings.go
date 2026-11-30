@@ -131,10 +131,10 @@ type MidiDeviceConfig struct {
 
 // [midi-device.output]
 type MidiOutputConfig struct {
-	VolumeNormalize    *uint `toml:"volume-normalize"`    // 0-127 velocity ceiling, scaled live; default 127 (untouched)
-	RecordingNormalize *uint `toml:"recording-normalize"` // the same for recordings; default 127
-	VolumeTarget       *uint `toml:"target-median"`       // songs with a louder median velocity scale down to it; default off
-	ChannelVolumeMax   *uint `toml:"channel-volume-max"`  // CC 7 ceiling; default 127 (off)
+	VolumeNormalize    *uint  `toml:"volume-normalize"`    // 0-127 velocity ceiling, scaled live; default 127 (untouched)
+	RecordingNormalize *uint  `toml:"recording-normalize"` // the same for recordings; default 127
+	TargetMedianRange  []uint `toml:"target-median-range"` // [min, max]: songs whose median velocity is outside scale to the bound; default [0, 127] (off)
+	ChannelVolumeMax   *uint  `toml:"channel-volume-max"`  // CC 7 ceiling; default 127 (off)
 }
 
 func velocityOr127(v *uint) uint8 {
@@ -148,12 +148,12 @@ func (o MidiOutputConfig) MaxVelocity() uint8          { return velocityOr127(o.
 func (o MidiOutputConfig) MaxRecordingVelocity() uint8 { return velocityOr127(o.RecordingNormalize) }
 func (o MidiOutputConfig) MaxChannelVolume() uint8     { return velocityOr127(o.ChannelVolumeMax) }
 
-// 0 = off
-func (o MidiOutputConfig) TargetVelocity() uint8 {
-	if o.VolumeTarget == nil {
-		return 0
+// [0, 127] (off) when unset; Decode has validated it otherwise
+func (o MidiOutputConfig) TargetMedian() (lo, hi uint8) {
+	if len(o.TargetMedianRange) != 2 {
+		return 0, 127
 	}
-	return uint8(*o.VolumeTarget)
+	return uint8(o.TargetMedianRange[0]), uint8(o.TargetMedianRange[1])
 }
 
 // [midi-device.recording]: a missing key keeps recorder.Options' default
@@ -276,11 +276,15 @@ func Decode(path string, conf *Config) (toml.MetaData, error) {
 	for key, v := range map[string]*uint{
 		"volume-normalize":    conf.MidiDevice.Output.VolumeNormalize,
 		"recording-normalize": conf.MidiDevice.Output.RecordingNormalize,
-		"target-median":       conf.MidiDevice.Output.VolumeTarget,
 		"channel-volume-max":  conf.MidiDevice.Output.ChannelVolumeMax,
 	} {
 		if v != nil && *v > 127 {
 			return md, fmt.Errorf("%w: midi-device.output.%s: %d is outside 0-127", ErrConfigValidation, key, *v)
+		}
+	}
+	if r := conf.MidiDevice.Output.TargetMedianRange; r != nil {
+		if len(r) != 2 || r[0] > r[1] || r[1] == 0 || r[1] > 127 {
+			return md, fmt.Errorf("%w: midi-device.output.target-median-range: %v must be [min, max] with 0 <= min <= max <= 127 and max >= 1", ErrConfigValidation, r)
 		}
 	}
 	return md, nil
@@ -336,7 +340,7 @@ func (c *Config) DeviceConfig(programsPath string) (channel.DeviceConfig, error)
 	o := c.MidiDevice.Output
 	dev.MaxVelocity = o.MaxVelocity()
 	dev.MaxRecordingVelocity = o.MaxRecordingVelocity()
-	dev.TargetVelocity = o.TargetVelocity()
+	dev.TargetMedianMin, dev.TargetMedianMax = o.TargetMedian()
 	dev.MaxChannelVolume = o.MaxChannelVolume()
 	if dev.Programs, err = LoadPrograms(programsPath); err != nil {
 		return channel.DeviceConfig{}, err

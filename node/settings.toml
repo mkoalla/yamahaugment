@@ -8,8 +8,9 @@ queue-size = 50
 song-cache = 10
 
 [midi-device.output] # all fields 0-127
-target-median = 70              # scale down songs whose median falls
-                                # above the threshold
+target-median-range = [0, 70]   # [floor, ceiling] for a song's median velocity:
+                                # above the ceiling scales down, below the floor
+                                # scales up; 0 = no floor, 127 = no ceiling
 volume-normalize = 127          # absolute scaling after median adjust
 recording-normalize = 127       # specific to tagged recordings
 
