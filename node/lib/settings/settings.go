@@ -325,3 +325,21 @@ func LoadPrograms(path string) (map[uint8]uint8, error) {
 	}
 	return out, nil
 }
+
+// everything channel.NewDevice needs: [driver.*], [midi-device.output] and the
+// instrument overrides file (see LoadPrograms)
+func (c *Config) DeviceConfig(programsPath string) (channel.DeviceConfig, error) {
+	dev, err := c.Driver.Device()
+	if err != nil {
+		return channel.DeviceConfig{}, err
+	}
+	o := c.MidiDevice.Output
+	dev.MaxVelocity = o.MaxVelocity()
+	dev.MaxRecordingVelocity = o.MaxRecordingVelocity()
+	dev.TargetVelocity = o.TargetVelocity()
+	dev.MaxChannelVolume = o.MaxChannelVolume()
+	if dev.Programs, err = LoadPrograms(programsPath); err != nil {
+		return channel.DeviceConfig{}, err
+	}
+	return dev, nil
+}

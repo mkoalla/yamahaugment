@@ -9,7 +9,7 @@ node-init:
 	@mkdir -p node-data/songs node-data/manual node-data/recordings && \
 		{ [ ! -L node-data/node-data ] || rm node-data/node-data; } && \
 		ln -srfn node-data node/data && \
-		touch node/settings.toml
+		touch node/settings.toml node/programs.toml
 
 dev-node: node-init
 	@make -C node/ dev
