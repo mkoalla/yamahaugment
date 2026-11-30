@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -27,6 +28,7 @@ type app struct {
 	out         *drivers.Out // holds dev
 	dev         *channel.Device
 	in          drivers.In // nil: recording off
+	outErr      error      // the out port couldn't be found or opened: the API answers 503
 	stopRuntime func() error
 }
 
@@ -49,8 +51,18 @@ func setup() (*app, error) {
 func (a *app) openOutput() error {
 	log.Printf("Load Runtime (midi driver: %s)", compiled_drv.MIDI)
 	out, stop, err := a.config.LaunchDriverRuntime()
-	if err != nil {
+	switch {
+	case errors.Is(err, settings.ErrLoadingRuntime): // no port: run on, answering 503
+		out, stop = a.noOutput(err)
+	case err != nil: // settings mistakes stay fatal
 		return err
+	default:
+		// open now, not at the first song: the connection exists from here on,
+		// so the port watch can identify it (and see it die) before anything plays
+		if err := out.Open(); err != nil {
+			_ = stop()
+			out, stop = a.noOutput(fmt.Errorf("opening %q: %w", out, err))
+		}
 	}
 	a.stopRuntime = stop
 	dev, err := a.config.DeviceConfig(programsFile)
@@ -63,12 +75,6 @@ func (a *app) openOutput() error {
 	}
 	log.Printf("MIDI device: %s", dev)
 	a.dev = channel.NewDevice(out, dev)
-	// open now, not at the first song: the connection exists from here on, so
-	// the port watch can identify it (and see it die) before anything plays
-	if err := a.dev.Open(); err != nil {
-		_ = stop()
-		return fmt.Errorf("opening %q: %w", a.dev, err)
-	}
 	out = a.dev
 	a.out = &out
 	return nil
@@ -78,11 +84,23 @@ func (a *app) openOutput() error {
 // connection dies; nothing is reopened
 func (a *app) watcher() *portwatch.Watcher {
 	w := portwatch.New(portPollInterval)
-	w.Track(a.dev, true, true)
+	if a.outErr != nil {
+		w.Missing(a.config.OutPortName(), true, a.outErr)
+	} else {
+		w.Track(a.dev, true, true)
+	}
 	if a.in != nil {
 		w.Track(a.in, false, false) // the recorder opens it only during takes
 	}
 	return w
+}
+
+// the stand-in when the out port is missing: the node still starts, with every
+// route but /files and /health answering 503 until it's restarted
+func (a *app) noOutput(err error) (drivers.Out, func() error) {
+	log.Printf("WARNING: no MIDI output: %v", err)
+	a.outErr = err
+	return channel.NoPort{}, func() error { return nil }
 }
 
 // a missing input only disables recording; the node still plays

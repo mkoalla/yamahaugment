@@ -25,6 +25,7 @@ type watched struct {
 	base Status // at Track: what the port should keep looking like
 	last Status
 	err  string // current problem; "" = fine
+	gone bool   // never found: err is fixed, nothing is probed
 }
 
 type Watcher struct {
@@ -54,6 +55,15 @@ func (w *Watcher) Track(port Port, out, held bool) {
 	w.mx.Lock()
 	defer w.mx.Unlock()
 	w.ports = append(w.ports, p)
+}
+
+// Missing records a port that couldn't be found or opened at startup: it's
+// reported with err as its problem and, if held, fails Check, for good (nothing
+// reconnects). name: what it was looked up by
+func (w *Watcher) Missing(name string, held bool, err error) {
+	w.mx.Lock()
+	defer w.mx.Unlock()
+	w.ports = append(w.ports, &watched{full: name, out: true, held: held, gone: true, err: "not found at startup: " + err.Error()})
 }
 
 // Run checks every interval until ctx is done
@@ -171,6 +181,9 @@ func (p *watched) listed() (bool, error) {
 
 // logs when the problem changes
 func (p *watched) check() {
+	if p.gone {
+		return
+	}
 	st := p.probe()
 	p.last = st
 	var problem string
