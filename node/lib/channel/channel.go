@@ -95,6 +95,16 @@ func (c *Channel) Stop() {
 	}
 }
 
+// median note-on velocity, from load; 0 if not loaded or no notes
+func (c *Channel) VelocityMedian() uint8 {
+	c.mx.RLock()
+	defer c.mx.RUnlock()
+	if !c.loaded {
+		return 0
+	}
+	return c.events.velMedian
+}
+
 // time of the last playable event; 0 if not loaded
 func (c *Channel) Duration() time.Duration {
 	c.mx.RLock()
@@ -249,7 +259,7 @@ func play(evs *events, out drivers.Out, stop <-chan struct{}, offset time.Durati
 
 	dev, _ := out.(*Device)
 	if dev != nil {
-		dev.playing(recording)
+		dev.playing(recording, evs.velMedian)
 	}
 	timer := time.NewTimer(0)
 	defer timer.Stop()

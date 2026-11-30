@@ -76,15 +76,22 @@ type Player struct {
 type FileMetadata = store.Meta
 
 // GET /volume, and the response to PATCH /volume
+// all live; a song's note-on velocity goes out as v*(target/median)*(max/127)
 type Volume struct {
-	Max        uint8 `json:"max"`        // note-on velocity ceiling, 0-127; scaled live (velocity*max/127)
+	Max        uint8 `json:"max"`        // 0-127; scales every song proportionally (master volume)
 	Recordings uint8 `json:"recordings"` // the same, for songs recorded on this node
+	// songs whose median velocity is above this are scaled down to it; quieter
+	// ones and recordings are untouched. 0 = off
+	Target        uint8 `json:"target"`
+	ChannelVolume uint8 `json:"channel-volume"` // CC 7 values above this are clamped; 127 = off
 }
 
-// PATCH /volume body: either field or both, each 0-127
+// PATCH /volume body: any subset of the fields, each 0-127
 type VolumePatch struct {
-	Max        *int `json:"max"`
-	Recordings *int `json:"recordings"`
+	Max           *int `json:"max"`
+	Recordings    *int `json:"recordings"`
+	Target        *int `json:"target"`
+	ChannelVolume *int `json:"channel-volume"`
 }
 
 // GET /record

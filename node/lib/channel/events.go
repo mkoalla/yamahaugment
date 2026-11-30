@@ -31,6 +31,8 @@ type events struct {
 	at   []uint32 // µs from start
 	end  []uint32 // message i is data[end[i-1]:end[i]]
 	data []byte
+
+	velMedian uint8 // median note-on velocity; 0 if there are no notes
 }
 
 func newEvents(rd *smf.TracksReader) (*events, trimmed, error) {
@@ -111,9 +113,21 @@ func newEvents(rd *smf.TracksReader) (*events, trimmed, error) {
 		end:  make([]uint32, len(evs)),
 		data: make([]byte, 0, size),
 	}
+	var hist [128]int // note-on velocities, for the median
+	nNotes := 0
 	for i, ev := range evs {
 		e.data = append(e.data, ev.msg...)
 		e.at[i], e.end[i] = uint32(ev.at), uint32(len(e.data))
+		if m := ev.msg; len(m) == 3 && m[0]&0xF0 == 0x90 && m[2] > 0 {
+			hist[m[2]&0x7F]++
+			nNotes++
+		}
+	}
+	for v, seen := 1, 0; v < 128 && nNotes > 0; v++ { // lower median
+		if seen += hist[v]; seen*2 >= nNotes {
+			e.velMedian = uint8(v)
+			break
+		}
 	}
 	return e, trim, nil
 }

@@ -130,6 +130,10 @@ type DeviceConfig struct {
 	Banks                BankPolicy
 	MaxVelocity          uint8 // note-on velocities scale by MaxVelocity/127; 127 = untouched, 0 = mute
 	MaxRecordingVelocity uint8 // the same, for recordings (already at the player's own level)
+	// songs (not recordings) whose median note-on velocity is above this are
+	// scaled by target/median before MaxVelocity; quieter ones are untouched. 0 = off
+	TargetVelocity   uint8
+	MaxChannelVolume uint8 // CC 7 values above this are clamped to it; 127 = off
 }
 
 func (c DeviceConfig) String() string {
@@ -137,7 +141,8 @@ func (c DeviceConfig) String() string {
 	if c.Pace.BytesPerSec > 0 {
 		pace = fmt.Sprintf("%d B/s, max backlog %v, overload=%s", c.Pace.BytesPerSec, c.Pace.MaxBacklog, c.Pace.Overload)
 	}
-	return fmt.Sprintf("pacing %s | reset=%s (settle %v) | bank-select=%s | max velocity %d (recordings %d)", pace, c.Reset, c.ResetSettle, c.Banks, c.MaxVelocity, c.MaxRecordingVelocity)
+	return fmt.Sprintf("pacing %s | reset=%s (settle %v) | bank-select=%s | max velocity %d (recordings %d), target median %d, channel volume max %d",
+		pace, c.Reset, c.ResetSettle, c.Banks, c.MaxVelocity, c.MaxRecordingVelocity, c.TargetVelocity, c.MaxChannelVolume)
 }
 
 // Device wraps the out port with what the instrument needs, so every send goes
@@ -159,6 +164,8 @@ type Device struct {
 	// live: read on every note-on. which one applies is set per song by play()
 	maxVel, maxRecVel atomic.Uint32
 	recording         atomic.Bool
+	target, median    atomic.Uint32 // median: of the song playing, set by play()
+	maxChVol          atomic.Uint32
 }
 
 // always wraps, even when cfg asks for nothing: the velocity limit can change
@@ -167,8 +174,17 @@ func NewDevice(out drivers.Out, cfg DeviceConfig) *Device {
 	d := &Device{Out: out, cfg: cfg, loggedBanks: map[uint8]bool{}}
 	d.maxVel.Store(uint32(min(cfg.MaxVelocity, 127)))
 	d.maxRecVel.Store(uint32(min(cfg.MaxRecordingVelocity, 127)))
+	d.target.Store(uint32(min(cfg.TargetVelocity, 127)))
+	d.maxChVol.Store(uint32(min(cfg.MaxChannelVolume, 127)))
 	return d
 }
+
+func (d *Device) TargetVelocity() uint8   { return uint8(d.target.Load()) }
+func (d *Device) MaxChannelVolume() uint8 { return uint8(d.maxChVol.Load()) }
+
+// live, like the velocity limits. target 0 = off; channel volume 127 = off
+func (d *Device) SetTargetVelocity(v uint8)   { d.target.Store(uint32(min(v, 127))) }
+func (d *Device) SetMaxChannelVolume(v uint8) { d.maxChVol.Store(uint32(min(v, 127))) }
 
 func (d *Device) MaxVelocity() uint8          { return uint8(d.maxVel.Load()) }
 func (d *Device) MaxRecordingVelocity() uint8 { return uint8(d.maxRecVel.Load()) }
@@ -178,11 +194,25 @@ func (d *Device) SetMaxVelocity(v uint8)          { d.maxVel.Store(uint32(min(v,
 func (d *Device) SetMaxRecordingVelocity(v uint8) { d.maxRecVel.Store(uint32(min(v, 127))) }
 
 // which limit applies to what's playing; one song plays at a time
-func (d *Device) playing(recording bool) { d.recording.Store(recording) }
+func (d *Device) playing(recording bool, median uint8) {
+	d.recording.Store(recording)
+	d.median.Store(uint32(median))
+}
 
-// note-on velocity v becomes v*max/127, rounded, but never below 1 (a velocity
-// of 0 means note-off). max 0 mutes: note-ons are dropped, note-offs still go
-// out so nothing hangs. never mutates data, which belongs to the caller
+// the target's factor for the song playing: target/median when its median is
+// above the target (never for recordings), else 1. as num/den
+func (d *Device) targetFactor() (num, den uint32) {
+	t, med := d.target.Load(), d.median.Load()
+	if t == 0 || med <= t || d.recording.Load() {
+		return 1, 1
+	}
+	return t, med
+}
+
+// note-on velocity v becomes v*(target/median)*(max/127), rounded, but never
+// below 1 (a velocity of 0 means note-off). max 0 mutes: note-ons are dropped,
+// note-offs still go out so nothing hangs. never mutates data, which belongs
+// to the caller
 func (d *Device) scaleVelocity(data []byte) ([]byte, bool) {
 	if len(data) < 3 || data[0]&0xF0 != 0x90 || data[2] == 0 {
 		return data, true
@@ -191,14 +221,29 @@ func (d *Device) scaleVelocity(data []byte) ([]byte, bool) {
 	if d.recording.Load() {
 		m = d.maxRecVel.Load()
 	}
-	switch {
-	case m >= 127:
-		return data, true
-	case m == 0:
+	if m == 0 {
 		return nil, false
 	}
-	v := max((uint32(data[2])*m+63)/127, 1)
-	return []byte{data[0], data[1], byte(v)}, true
+	num, den := d.targetFactor()
+	if m >= 127 && num == den {
+		return data, true
+	}
+	v := (uint32(data[2])*num + den/2) / den
+	if m < 127 {
+		v = (v*m + 63) / 127
+	}
+	return []byte{data[0], data[1], byte(max(v, 1))}, true
+}
+
+// clamps channel volume (CC 7) to MaxChannelVolume; never mutates data
+func (d *Device) capChannelVolume(data []byte) []byte {
+	if len(data) < 3 || data[0]&0xF0 != 0xB0 || data[1] != 7 {
+		return data
+	}
+	if c := d.maxChVol.Load(); uint32(data[2]) > c {
+		return []byte{data[0], 7, byte(c)}
+	}
+	return data
 }
 
 func (d *Device) Send(data []byte) error {
@@ -209,6 +254,7 @@ func (d *Device) Send(data []byte) error {
 	if !ok {
 		return nil
 	}
+	data = d.capChannelVolume(data)
 	if err := d.Out.Send(data); err != nil {
 		return err
 	}

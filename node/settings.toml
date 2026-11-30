@@ -7,9 +7,12 @@ port = 33330
 queue-size = 50
 song-cache = 10
 
-[midi-device.output]
-volume-normalize = 60           # 0-127, cap how loud midi signals can get
-recording-normalize = 127      # generally doesn't need to be scaled down
+[midi-device.output] # all fields 0-127
+target-median = 70              # scale down songs whose median falls
+                                # above the threshold
+volume-normalize = 127          # absolute scaling after median adjust
+recording-normalize = 127       # specific to tagged recordings
+
 
 [midi-device.recording]
 ends-padding-ms = 1_000     # trim / pad silence around recordings

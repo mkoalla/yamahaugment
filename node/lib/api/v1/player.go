@@ -247,6 +247,11 @@ func (w *queueWorker) start(offset time.Duration) {
 		w.advance()
 		return
 	}
+	if dev := w.handler.device; offset == 0 && dev != nil && w.cur != nil && !w.cur.Recording {
+		if med, t := w.ch.VelocityMedian(), dev.TargetVelocity(); t > 0 && med > t {
+			log.Printf("volume: %s median velocity %d above target %d: scaled ×%.2f", w.cur.Name, med, t, float64(t)/float64(med))
+		}
+	}
 	w.gen++
 	gen := w.gen
 	w.offset, w.started = offset, time.Now()
