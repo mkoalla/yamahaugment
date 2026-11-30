@@ -65,12 +65,12 @@ func (n *Node) Stop(ctx context.Context) error {
 }
 
 // in may be nil: recording is then unavailable
-func New(driver *drivers.Out, in drivers.In, recOpts recorder.Options, config settings.HttpConfig) (EdgeNode, error) {
+func New(driver *drivers.Out, in drivers.In, recOpts recorder.Options, config settings.HttpConfig, health func() error) (EdgeNode, error) {
 	if config.Port == 0 {
 		return nil, nil
 	}
 
-	r, err := api.NewHandler(driver, in, recOpts, config)
+	r, err := api.NewHandler(driver, in, recOpts, config, health)
 	if err != nil {
 		return nil, err
 	}

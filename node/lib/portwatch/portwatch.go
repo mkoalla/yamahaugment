@@ -74,6 +74,26 @@ func (w *Watcher) Run(ctx context.Context) {
 	}
 }
 
+// Check re-probes the held ports now and returns the first problem, for callers
+// that must not act on a dead port. Probing costs ~1µs; without Probe (no cgo)
+// it returns the last poll's result instead, since listing ports is costly
+func (w *Watcher) Check() error {
+	w.mx.Lock()
+	defer w.mx.Unlock()
+	for _, p := range w.ports {
+		if !p.held {
+			continue
+		}
+		if p.addr != nil {
+			p.check()
+		}
+		if p.err != "" {
+			return fmt.Errorf("%s: %s", p, p.err)
+		}
+	}
+	return nil
+}
+
 // Report is one port's state as of the last check
 type Report struct {
 	Port    string

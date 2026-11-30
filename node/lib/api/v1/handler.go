@@ -34,6 +34,7 @@ type Handler struct {
 	files      store.Store
 	rec        *recorder.Recorder // nil: no input port, /record answers 503
 	device     *channel.Device    // nil: output not wrapped, /volume answers 503
+	health     func() error       // the MIDI device's state; nil = always fine
 }
 
 // relative to the working directory, like every other data path
@@ -45,7 +46,9 @@ const (
 )
 
 // in may be nil (recording off); recOpts come from [midi-device.recording]
-func NewHandler(driver *drivers.Out, in drivers.In, recOpts recorder.Options, config settings.HttpConfig) (*Handler, error) {
+// health reports the MIDI device's state (portwatch.Watcher.Check); every route
+// but /files answers 503 once it fails
+func NewHandler(driver *drivers.Out, in drivers.In, recOpts recorder.Options, config settings.HttpConfig, health func() error) (*Handler, error) {
 	files, err := store.NewDisk(songsDir, channel.MIDIFormat, 0) // size limit is per route (uploads)
 	if err != nil {
 		return nil, fmt.Errorf("file store: %w", err)
@@ -76,6 +79,7 @@ func NewHandler(driver *drivers.Out, in drivers.In, recOpts recorder.Options, co
 		files:      files,
 		rec:        newRecorder(in, files, recOpts),
 		device:     deviceOf(driver),
+		health:     health,
 	}, nil
 }
 

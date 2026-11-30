@@ -20,10 +20,11 @@ func main() {
 	}
 	ctx, unhook := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer unhook()
-	go a.watcher().Run(ctx)
+	watch := a.watcher()
+	go watch.Run(ctx)
 
 	recOpts := a.config.MidiDevice.Recording.RecorderOptions()
-	n, err := node.New(a.out, a.in, recOpts, a.config.HttpConfig)
+	n, err := node.New(a.out, a.in, recOpts, a.config.HttpConfig, watch.Check)
 	if err != nil {
 		a.shutdown(nil)
 		log.Fatal(err)
