@@ -3,8 +3,10 @@ package main
 import (
 	"fmt"
 	"log"
+	"time"
 	compiled_drv "yamanode/drivers"
 	"yamanode/lib/channel"
+	"yamanode/lib/portwatch"
 	"yamanode/lib/settings"
 
 	"gitlab.com/gomidi/midi/v2"
@@ -17,11 +19,14 @@ const (
 	programsFile = "programs.toml" // instrument overrides
 )
 
+const portPollInterval = 5 * time.Second
+
 // what setup opened; shutdown releases it
 type app struct {
 	config      settings.Config
-	out         *drivers.Out // wrapped in a channel.Device
-	in          drivers.In   // nil: recording off
+	out         *drivers.Out // holds dev
+	dev         *channel.Device
+	in          drivers.In // nil: recording off
 	stopRuntime func() error
 }
 
@@ -57,9 +62,20 @@ func (a *app) openOutput() error {
 		log.Printf("instrument override: %s -> %s", channel.ProgramName(from), channel.ProgramName(to))
 	}
 	log.Printf("MIDI device: %s", dev)
-	out = channel.NewDevice(out, dev)
+	a.dev = channel.NewDevice(out, dev)
+	out = a.dev
 	a.out = &out
 	return nil
+}
+
+// reconnects the output when its port comes back; the input is only reported
+func (a *app) watcher() *portwatch.Watcher {
+	w := portwatch.New(portPollInterval)
+	w.Track(a.dev, a.config.OutPortName())
+	if a.in != nil {
+		w.TrackIn(a.config.Driver.InPortName)
+	}
+	return w
 }
 
 // a missing input only disables recording; the node still plays

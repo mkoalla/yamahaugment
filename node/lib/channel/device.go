@@ -156,9 +156,12 @@ func (c DeviceConfig) String() string {
 // often drain at 5-pin speed or slower once their small input buffer fills)
 // never makes a send fail when it falls behind; events just queue, so the
 // backlog has to be estimated rather than observed.
+//
+// The port itself is swappable (Swap), so channels holding the Device never
+// need updating when the device reconnects.
 type Device struct {
-	drivers.Out
-	cfg DeviceConfig
+	port atomic.Pointer[port]
+	cfg  DeviceConfig
 
 	mx          sync.Mutex
 	drainedAt   time.Time // when the device will have taken everything sent so far
@@ -179,7 +182,8 @@ type Device struct {
 // always wraps, even when cfg asks for nothing: the velocity limit can change
 // at runtime (PATCH /volume)
 func NewDevice(out drivers.Out, cfg DeviceConfig) *Device {
-	d := &Device{Out: out, cfg: cfg, loggedBanks: map[uint8]bool{}}
+	d := &Device{cfg: cfg, loggedBanks: map[uint8]bool{}}
+	d.port.Store(&port{out})
 	d.maxVel.Store(uint32(min(cfg.MaxVelocity, 127)))
 	d.maxRecVel.Store(uint32(min(cfg.MaxRecordingVelocity, 127)))
 	d.SetTargetMedianRange(cfg.TargetMedianMin, cfg.TargetMedianMax)
@@ -193,6 +197,40 @@ func NewDevice(out drivers.Out, cfg DeviceConfig) *Device {
 		}
 	}
 	return d
+}
+
+// atomic.Pointer needs a concrete type, and drivers.Out is an interface
+type port struct{ drivers.Out }
+
+func (d *Device) out() drivers.Out { return d.port.Load().Out }
+
+// the drivers.Port methods, on whichever port is current
+func (d *Device) Open() error             { return d.out().Open() }
+func (d *Device) Close() error            { return d.out().Close() }
+func (d *Device) IsOpen() bool            { return d.out().IsOpen() }
+func (d *Device) Number() int             { return d.out().Number() }
+func (d *Device) String() string          { return d.out().String() }
+func (d *Device) Underlying() interface{} { return d.out().Underlying() }
+
+// Swap opens out and makes it the port every send goes to, then closes the old
+// one. If out won't open, the old port stays. Pause the player first: a send
+// racing the swap may reach either port. Pacing and bank state start over,
+// since the new port has nothing queued; the live volume settings carry over.
+// No reset is sent: a song resumed mid-way replays its own setup, and one
+// started from the top gets the usual reset
+func (d *Device) Swap(out drivers.Out) error {
+	if err := out.Open(); err != nil {
+		return err
+	}
+	old := d.port.Swap(&port{out})
+	d.mx.Lock()
+	d.drainedAt, d.status, d.bankDropped = time.Time{}, 0, 0
+	clear(d.loggedBanks)
+	d.mx.Unlock()
+	if err := old.Close(); err != nil {
+		log.Printf("midi: closing old port %q: %v", old.String(), err)
+	}
+	return nil
 }
 
 func (d *Device) TargetMedianRange() (lo, hi uint8) {
@@ -301,7 +339,7 @@ func (d *Device) Send(data []byte) error {
 	}
 	data = d.capChannelVolume(data)
 	data = d.remapProgram(data)
-	if err := d.Out.Send(data); err != nil {
+	if err := d.out().Send(data); err != nil {
 		return err
 	}
 	if d.cfg.Pace.BytesPerSec == 0 {

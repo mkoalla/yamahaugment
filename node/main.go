@@ -20,7 +20,7 @@ func main() {
 	}
 	ctx, unhook := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer unhook()
-	go a.watchPorts(ctx)
+	go a.watcher().Run(ctx)
 
 	recOpts := a.config.MidiDevice.Recording.RecorderOptions()
 	n, err := node.New(a.out, a.in, recOpts, a.config.HttpConfig)
