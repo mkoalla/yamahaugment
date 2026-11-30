@@ -63,17 +63,24 @@ func (a *app) openOutput() error {
 	}
 	log.Printf("MIDI device: %s", dev)
 	a.dev = channel.NewDevice(out, dev)
+	// open now, not at the first song: the connection exists from here on, so
+	// the port watch can identify it (and see it die) before anything plays
+	if err := a.dev.Open(); err != nil {
+		_ = stop()
+		return fmt.Errorf("opening %q: %w", a.dev, err)
+	}
 	out = a.dev
 	a.out = &out
 	return nil
 }
 
-// reconnects the output when its port comes back; the input is only reported
+// warns when the output or the recording input disappears, or the output's
+// connection dies; nothing is reopened
 func (a *app) watcher() *portwatch.Watcher {
 	w := portwatch.New(portPollInterval)
-	w.Track(a.dev, a.config.OutPortName())
+	w.Track(a.dev, true, true)
 	if a.in != nil {
-		w.TrackIn(a.config.Driver.InPortName)
+		w.Track(a.in, false, false) // the recorder opens it only during takes
 	}
 	return w
 }

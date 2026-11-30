@@ -1,60 +1,62 @@
-// Package portwatch polls the driver's port listings to notice MIDI devices
-// disappearing and coming back. Tracked outputs are reconnected automatically
-// through their Swap; inputs are only reported.
+// Package portwatch checks MIDI ports every interval and warns when one is gone
+// or our connection to it has died. Detection only: nothing is reopened.
 package portwatch
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
-	"strings"
 	"sync"
 	"time"
 
 	"gitlab.com/gomidi/midi/v2/drivers"
 )
 
-// an output that can be pointed at a new port: channel.Device
-type Swapper interface {
-	String() string // the current port's full name
-	Swap(out drivers.Out) error
-}
+// a gomidi port, or a channel.Device: String is the full name, address included
+type Port interface{ String() string }
 
-type output struct {
-	dev  Swapper
-	name string // substring the port is found by, as at startup
-	up   bool
-}
-
-type input struct {
-	name string
-	up   bool
+type watched struct {
+	port Port
+	out  bool   // we send to it
+	held bool   // we keep it open, so a missing connection is a fault
+	full string // full name at Track, for the listing fallback
+	addr *Addr  // nil: no address in the name
+	base Status // at Track: what the port should keep looking like
+	last Status
+	err  string // current problem; "" = fine
 }
 
 type Watcher struct {
 	interval time.Duration
 	mx       sync.Mutex
-	outs     []*output
-	ins      []*input
+	ports    []*watched
 }
 
 func New(interval time.Duration) *Watcher { return &Watcher{interval: interval} }
 
-// Track reconnects dev whenever its port is gone and a port matching name (a
-// substring, like driver.port-name) is listed. dev is assumed connected now
-func (w *Watcher) Track(dev Swapper, name string) {
+// Track watches port, which must already be open if held: its connection is
+// identified by this first check. out: we send to it (an output), else we
+// receive from it. held: we keep it open (the Device); an input the recorder
+// opens only during takes isn't held, so only its existence is checked
+func (w *Watcher) Track(port Port, out, held bool) {
+	p := &watched{port: port, out: out, held: held, full: port.String()}
+	if a, err := ParseAddr(p.full); err == nil {
+		p.addr = a
+	} else {
+		log.Printf("port watch: %v; only checking the listing", err)
+	}
+	p.base = p.probe()
+	if held && !p.base.Connected && p.err == "" {
+		log.Printf("port watch: %s: not connected at start", p)
+	}
+	p.check()
 	w.mx.Lock()
 	defer w.mx.Unlock()
-	w.outs = append(w.outs, &output{dev: dev, name: name, up: true})
+	w.ports = append(w.ports, p)
 }
 
-// TrackIn only warns when the in port matching name disappears or returns
-func (w *Watcher) TrackIn(name string) {
-	w.mx.Lock()
-	defer w.mx.Unlock()
-	w.ins = append(w.ins, &input{name: name, up: true})
-}
-
-// Run polls until ctx is done
+// Run checks every interval until ctx is done
 func (w *Watcher) Run(ctx context.Context) {
 	t := time.NewTicker(w.interval)
 	defer t.Stop()
@@ -64,85 +66,112 @@ func (w *Watcher) Run(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		w.poll()
+		w.mx.Lock()
+		for _, p := range w.ports {
+			p.check()
+		}
+		w.mx.Unlock()
 	}
 }
 
-// lists ports instead of using midi.FindOutPort, which opens the port it finds.
-// A failed listing keeps the last known state
-func (w *Watcher) poll() {
+// Report is one port's state as of the last check
+type Report struct {
+	Port    string
+	Out     bool
+	Status  Status
+	Problem string // "" = fine
+}
+
+func (w *Watcher) Status() []Report {
 	w.mx.Lock()
 	defer w.mx.Unlock()
-	if len(w.outs) > 0 {
-		if ports, err := drivers.Outs(); err != nil {
-			log.Printf("port watch: listing out ports: %v", err)
-		} else {
-			for _, o := range w.outs {
-				o.check(ports)
-			}
-		}
+	r := make([]Report, len(w.ports))
+	for i, p := range w.ports {
+		r[i] = Report{Port: p.full, Out: p.out, Status: p.last, Problem: p.err}
 	}
-	if len(w.ins) > 0 {
-		if ports, err := drivers.Ins(); err != nil {
-			log.Printf("port watch: listing in ports: %v", err)
-		} else {
-			for _, in := range w.ins {
-				in.check(ports)
-			}
-		}
-	}
+	return r
 }
 
-// a port that was seen gone is always reopened, even under the same full name:
-// ALSA gives a re-created client the same number again but doesn't restore the
-// old connection to it. While up, the current port still listed under its full
-// name is taken as unchanged; a different match means it came back between two
-// polls with a new client number. Gone and back under the same name between
-// two polls can't be told apart
-func (o *output) check(ports []drivers.Out) {
-	cur := o.dev.String()
-	var match drivers.Out
-	for _, p := range ports {
-		if p.String() == cur {
-			if o.up {
-				return
-			}
-			match = p
-			break
-		}
-		if match == nil && strings.Contains(p.String(), o.name) {
-			match = p
-		}
+func (p *watched) String() string {
+	kind := "in"
+	if p.out {
+		kind = "out"
 	}
-	if match == nil {
-		if o.up {
-			o.up = false
-			log.Printf("WARNING: MIDI out port %q disconnected", cur)
-		}
-		return
-	}
-	if err := o.dev.Swap(match); err != nil {
-		log.Printf("WARNING: MIDI out port %q is listed but won't open: %v", match, err)
-		o.up = false
-		return
-	}
-	log.Printf("MIDI out port reconnected: %q (was %q)", match, cur)
-	o.up = true
+	return fmt.Sprintf("MIDI %s port %q", kind, p.full)
 }
 
-func (in *input) check(ports []drivers.In) {
-	up := false
-	for _, p := range ports {
-		if strings.Contains(p.String(), in.name) {
-			up = true
-			break
+// the address's state, by Probe where it works, else by the port listing
+// (existence only: Connected is assumed while the port is listed)
+func (p *watched) probe() Status {
+	if p.addr != nil {
+		st, err := Probe(p.addr, p.out)
+		if err == nil {
+			return st
+		}
+		if !errors.Is(err, ErrProbeUnsupported) {
+			log.Printf("port watch: %s: %v", p, err)
+			return p.last // unknown: keep the last state
+		}
+		p.addr = nil // the listing from now on
+	}
+	listed, err := p.listed()
+	if err != nil {
+		log.Printf("port watch: %s: %v", p, err)
+		return p.last
+	}
+	return Status{Exists: listed, Connected: listed, Name: p.base.Name}
+}
+
+func (p *watched) listed() (bool, error) {
+	var names []string
+	if p.out {
+		ports, err := drivers.Outs()
+		if err != nil {
+			return false, err
+		}
+		for _, x := range ports {
+			names = append(names, x.String())
+		}
+	} else {
+		ports, err := drivers.Ins()
+		if err != nil {
+			return false, err
+		}
+		for _, x := range ports {
+			names = append(names, x.String())
 		}
 	}
+	for _, n := range names {
+		if n == p.full {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// logs when the problem changes
+func (p *watched) check() {
+	st := p.probe()
+	p.last = st
+	var problem string
 	switch {
-	case in.up && !up:
-		log.Printf("WARNING: MIDI in port %q disconnected", in.name)
-	case !in.up && up:
-		log.Printf("MIDI in port %q is back (not reconnected: restart the node to record)", in.name)
+	case !st.Exists:
+		problem = "disconnected"
+	case st.Name != p.base.Name:
+		problem = fmt.Sprintf("address now taken by %q", st.Name)
+	case p.held && p.base.Connected && !st.Connected:
+		// the port went away and something re-created it, possibly the same
+		// device under the same name and address: ALSA never restores a lost
+		// connection, so sends now go nowhere
+		problem = "connection lost (the port was re-created; restart the node)"
 	}
-	in.up = up
+	if problem == p.err {
+		return
+	}
+	if problem != "" {
+		log.Printf("WARNING: %s: %s", p, problem)
+	} else {
+		log.Printf("%s: OK again", p)
+	}
+	p.err = problem
 }
