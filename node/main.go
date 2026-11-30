@@ -42,6 +42,12 @@ func init() {
 	dev.MaxRecordingVelocity = config.MidiDevice.Output.MaxRecordingVelocity()
 	dev.TargetVelocity = config.MidiDevice.Output.TargetVelocity()
 	dev.MaxChannelVolume = config.MidiDevice.Output.MaxChannelVolume()
+	if dev.Programs, err = settings.LoadPrograms("programs.toml"); err != nil {
+		log.Fatal(err)
+	}
+	for from, to := range dev.Programs {
+		log.Printf("instrument override: %s -> %s", channel.ProgramName(from), channel.ProgramName(to))
+	}
 	log.Printf("MIDI device: %s", dev)
 	out = channel.NewDevice(out, dev)
 	driver = &out

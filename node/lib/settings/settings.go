@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"strconv"
 	"sync"
 	"time"
 	"yamanode/lib/channel"
@@ -295,4 +296,32 @@ func (c *Config) FindInPort() (drivers.In, error) {
 		return nil, fmt.Errorf("%w: no in port %q: %w", ErrLoadingRuntime, c.Driver.InPortName, err)
 	}
 	return in, nil
+}
+
+// programs.toml: top-level "<GM program>" = <replacement>, both 0-127; -1 keeps
+// the file's choice (same as leaving it out). A missing file means no remaps
+func LoadPrograms(path string) (map[uint8]uint8, error) {
+	var raw map[string]int
+	if _, err := toml.DecodeFile(path, &raw); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("%w: %s: %w", ErrConfigValidation, path, err)
+	}
+	out := map[uint8]uint8{}
+	for k, v := range raw {
+		from, err := strconv.Atoi(k)
+		if err != nil || from < 0 || from > 127 {
+			return nil, fmt.Errorf("%w: %s: key %q is not a program number 0-127", ErrConfigValidation, path, k)
+		}
+		switch {
+		case v == -1:
+			continue
+		case v < 0 || v > 127:
+			return nil, fmt.Errorf("%w: %s: %d = %d: replacement must be 0-127, or -1 to keep", ErrConfigValidation, path, from, v)
+		case v != from:
+			out[uint8(from)] = uint8(v)
+		}
+	}
+	return out, nil
 }

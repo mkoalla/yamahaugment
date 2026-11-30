@@ -134,6 +134,9 @@ type DeviceConfig struct {
 	// scaled by target/median before MaxVelocity; quieter ones are untouched. 0 = off
 	TargetVelocity   uint8
 	MaxChannelVolume uint8 // CC 7 values above this are clamped to it; 127 = off
+	// program change remaps (GM program -> replacement), fixed at startup. the
+	// drum channel (MIDI 10) is never remapped: there programs pick a drum kit
+	Programs map[uint8]uint8
 }
 
 func (c DeviceConfig) String() string {
@@ -166,6 +169,8 @@ type Device struct {
 	recording         atomic.Bool
 	target, median    atomic.Uint32 // median: of the song playing, set by play()
 	maxChVol          atomic.Uint32
+
+	programs [128]uint8 // identity unless remapped; read-only after NewDevice
 }
 
 // always wraps, even when cfg asks for nothing: the velocity limit can change
@@ -176,6 +181,14 @@ func NewDevice(out drivers.Out, cfg DeviceConfig) *Device {
 	d.maxRecVel.Store(uint32(min(cfg.MaxRecordingVelocity, 127)))
 	d.target.Store(uint32(min(cfg.TargetVelocity, 127)))
 	d.maxChVol.Store(uint32(min(cfg.MaxChannelVolume, 127)))
+	for i := range d.programs {
+		d.programs[i] = uint8(i)
+	}
+	for from, to := range cfg.Programs {
+		if from < 128 && to < 128 {
+			d.programs[from] = to
+		}
+	}
 	return d
 }
 
@@ -235,6 +248,17 @@ func (d *Device) scaleVelocity(data []byte) ([]byte, bool) {
 	return []byte{data[0], data[1], byte(max(v, 1))}, true
 }
 
+// applies the program remaps, except on the drum channel; never mutates data
+func (d *Device) remapProgram(data []byte) []byte {
+	if len(data) < 2 || data[0]&0xF0 != 0xC0 || data[0]&0x0F == 9 {
+		return data
+	}
+	if to := d.programs[data[1]&0x7F]; to != data[1] {
+		return []byte{data[0], to}
+	}
+	return data
+}
+
 // clamps channel volume (CC 7) to MaxChannelVolume; never mutates data
 func (d *Device) capChannelVolume(data []byte) []byte {
 	if len(data) < 3 || data[0]&0xF0 != 0xB0 || data[1] != 7 {
@@ -255,6 +279,7 @@ func (d *Device) Send(data []byte) error {
 		return nil
 	}
 	data = d.capChannelVolume(data)
+	data = d.remapProgram(data)
 	if err := d.Out.Send(data); err != nil {
 		return err
 	}

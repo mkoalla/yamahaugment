@@ -1,0 +1,168 @@
+# Instrument overrides: General MIDI program number = replacement program number.
+#
+#   -1  keep the song's choice (the same as leaving the line out)
+#   0-127  play this GM program instead; e.g. 0 = Acoustic Grand Piano
+#
+# Only program changes a song actually sends are remapped. The drum channel
+# (MIDI 10) is never remapped: there, programs pick drum kits, not instruments.
+# Read once at startup; restart the node after editing.
+
+# --- 0-7: Piano ---
+0 = -1     # Acoustic Grand Piano
+1 = -1     # Bright Acoustic Piano
+2 = -1     # Electric Grand Piano
+3 = -1     # Honky-tonk Piano
+4 = -1     # Electric Piano 1
+5 = -1     # Electric Piano 2
+6 = -1     # Harpsichord
+7 = -1     # Clavinet
+
+# --- 8-15: Chromatic Percussion ---
+8 = -1     # Celesta
+9 = -1     # Glockenspiel
+10 = -1    # Music Box
+11 = -1    # Vibraphone
+12 = -1    # Marimba
+13 = -1    # Xylophone
+14 = -1    # Tubular Bells
+15 = -1    # Dulcimer
+
+# --- 16-23: Organ ---
+16 = -1    # Drawbar Organ
+17 = -1    # Percussive Organ
+18 = -1    # Rock Organ
+19 = -1    # Church Organ
+20 = -1    # Reed Organ
+21 = -1    # Accordion
+22 = -1    # Harmonica
+23 = -1    # Tango Accordion
+
+# --- 24-31: Guitar ---
+24 = -1    # Acoustic Guitar (nylon)
+25 = -1    # Acoustic Guitar (steel)
+26 = -1    # Electric Guitar (jazz)
+27 = -1    # Electric Guitar (clean)
+28 = -1    # Electric Guitar (muted)
+29 = -1    # Overdriven Guitar
+30 = -1    # Distortion Guitar
+31 = -1    # Guitar Harmonics
+
+# --- 32-39: Bass ---
+32 = -1    # Acoustic Bass
+33 = -1    # Electric Bass (finger)
+34 = -1    # Electric Bass (pick)
+35 = -1    # Fretless Bass
+36 = -1    # Slap Bass 1
+37 = -1    # Slap Bass 2
+38 = -1    # Synth Bass 1
+39 = -1    # Synth Bass 2
+
+# --- 40-47: Strings ---
+40 = -1    # Violin
+41 = -1    # Viola
+42 = -1    # Cello
+43 = -1    # Contrabass
+44 = -1    # Tremolo Strings
+45 = -1    # Pizzicato Strings
+46 = -1    # Orchestral Harp
+47 = -1    # Timpani
+
+# --- 48-55: Ensemble ---
+48 = -1    # String Ensemble 1
+49 = -1    # String Ensemble 2
+50 = -1    # Synth Strings 1
+51 = -1    # Synth Strings 2
+52 = -1    # Choir Aahs
+53 = -1    # Voice Oohs
+54 = -1    # Synth Voice
+55 = -1    # Orchestra Hit
+
+# --- 56-63: Brass ---
+56 = -1    # Trumpet
+57 = -1    # Trombone
+58 = -1    # Tuba
+59 = -1    # Muted Trumpet
+60 = -1    # French Horn
+61 = -1    # Brass Section
+62 = -1    # Synth Brass 1
+63 = -1    # Synth Brass 2
+
+# --- 64-71: Reed ---
+64 = -1    # Soprano Sax
+65 = -1    # Alto Sax
+66 = -1    # Tenor Sax
+67 = -1    # Baritone Sax
+68 = -1    # Oboe
+69 = -1    # English Horn
+70 = -1    # Bassoon
+71 = -1    # Clarinet
+
+# --- 72-79: Pipe ---
+72 = -1    # Piccolo
+73 = -1    # Flute
+74 = -1    # Recorder
+75 = -1    # Pan Flute
+76 = -1    # Blown Bottle
+77 = -1    # Shakuhachi
+78 = -1    # Whistle
+79 = -1    # Ocarina
+
+# --- 80-87: Synth Lead ---
+80 = -1    # Lead 1 (square)
+81 = -1    # Lead 2 (sawtooth)
+82 = -1    # Lead 3 (calliope)
+83 = -1    # Lead 4 (chiff)
+84 = -1    # Lead 5 (charang)
+85 = -1    # Lead 6 (voice)
+86 = -1    # Lead 7 (fifths)
+87 = -1    # Lead 8 (bass + lead)
+
+# --- 88-95: Synth Pad ---
+88 = -1    # Pad 1 (new age)
+89 = -1    # Pad 2 (warm)
+90 = -1    # Pad 3 (polysynth)
+91 = -1    # Pad 4 (choir)
+92 = -1    # Pad 5 (bowed)
+93 = -1    # Pad 6 (metallic)
+94 = -1    # Pad 7 (halo)
+95 = -1    # Pad 8 (sweep)
+
+# --- 96-103: Synth Effects ---
+96 = -1    # FX 1 (rain)
+97 = -1    # FX 2 (soundtrack)
+98 = -1    # FX 3 (crystal)
+99 = -1    # FX 4 (atmosphere)
+100 = -1   # FX 5 (brightness)
+101 = -1   # FX 6 (goblins)
+102 = -1   # FX 7 (echoes)
+103 = -1   # FX 8 (sci-fi)
+
+# --- 104-111: Ethnic ---
+104 = -1   # Sitar
+105 = -1   # Banjo
+106 = -1   # Shamisen
+107 = -1   # Koto
+108 = -1   # Kalimba
+109 = -1   # Bagpipe
+110 = -1   # Fiddle
+111 = -1   # Shanai
+
+# --- 112-119: Percussive ---
+112 = -1   # Tinkle Bell
+113 = -1   # Agogo
+114 = -1   # Steel Drums
+115 = -1   # Woodblock
+116 = -1   # Taiko Drum
+117 = -1   # Melodic Tom
+118 = -1   # Synth Drum
+119 = -1   # Reverse Cymbal
+
+# --- 120-127: Sound Effects ---
+120 = -1   # Guitar Fret Noise
+121 = -1   # Breath Noise
+122 = -1   # Seashore
+123 = -1   # Bird Tweet
+124 = -1   # Telephone Ring
+125 = -1   # Helicopter
+126 = -1   # Applause
+127 = -1   # Gunshot
