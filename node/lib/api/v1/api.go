@@ -2,7 +2,6 @@ package v1
 
 import (
 	"net/http"
-	"sync/atomic"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -15,7 +14,7 @@ func (h *Handler) InitRoutes() {
 	if !h.init.CompareAndSwap(false, true) {
 		return
 	}
-	device := RequireDevice(h.health) // one instance: a failure seen by any route holds for all
+	device := h.gate.require
 	nonUploadMax := EnforceBodyLimitsKB(h.config.Limits.BodyPreferKB)
 	uploadMax := EnforceBodyLimitsKB(h.config.Limits.UploadKBMax)
 
@@ -41,6 +40,10 @@ func (h *Handler) InitRoutes() {
 				r.Post("/cancel", HTTPRecordCancel(h))
 			})
 
+		r.Get("/health", HTTPHealth(h)) // never gated: it reports the failure
+		r.Head("/health", HTTPHealth(h))
+		r.Post("/restart", HTTPRestart(h)) // never gated: it's the fix for a dead device
+
 		r.Route("/files", func(r chi.Router) {
 			r.Get("/", HTTPListFiles(h))
 			r.With(uploadMax).Post("/new", HTTPUploadFile(h)) // static route: wins over /{id}
@@ -55,30 +58,6 @@ func (h *Handler) InitRoutes() {
 			r.Post("/next", HTTPNextPlayer(h))
 		})
 	})
-}
-
-// RequireDevice answers 503 once check fails. The first failure is kept and
-// check isn't called again: nothing reconnects, so a lost device stays lost
-// until the node restarts. nil check: always passes
-func RequireDevice(check func() error) func(http.Handler) http.Handler {
-	var failed atomic.Pointer[string]
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			msg := failed.Load()
-			if msg == nil && check != nil {
-				if err := check(); err != nil {
-					s := "MIDI device unavailable: " + err.Error()
-					failed.CompareAndSwap(nil, &s)
-					msg = failed.Load()
-				}
-			}
-			if msg != nil {
-				writeError(w, http.StatusServiceUnavailable, *msg)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
 }
 
 func EnforceBodyLimitsKB(limit uint) func(http.Handler) http.Handler {

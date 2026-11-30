@@ -26,6 +26,8 @@ type EdgeNode interface {
 	Await() error
 	Available() bool
 	Stop(context.Context) error
+	Restarts() <-chan struct{} // POST /restart
+	CancelUploads()            // before Stop, when restarting
 }
 
 type Node struct {
@@ -53,6 +55,9 @@ func (n *Node) Start() error {
 
 // stops HTTP (waiting for in-flight requests until ctx expires), then the
 // handler: player first, a running recording saved last
+func (n *Node) Restarts() <-chan struct{} { return n.handler.Restarts() }
+func (n *Node) CancelUploads()            { n.handler.CancelUploads() }
+
 func (n *Node) Stop(ctx context.Context) error {
 	var err error
 	if n.available.CompareAndSwap(true, false) {
@@ -65,12 +70,12 @@ func (n *Node) Stop(ctx context.Context) error {
 }
 
 // in may be nil: recording is then unavailable
-func New(driver *drivers.Out, in drivers.In, recOpts recorder.Options, config settings.HttpConfig, health func() error) (EdgeNode, error) {
+func New(driver *drivers.Out, in drivers.In, recOpts recorder.Options, config settings.HttpConfig, ports api.PortStatus) (EdgeNode, error) {
 	if config.Port == 0 {
 		return nil, nil
 	}
 
-	r, err := api.NewHandler(driver, in, recOpts, config, health)
+	r, err := api.NewHandler(driver, in, recOpts, config, ports)
 	if err != nil {
 		return nil, err
 	}

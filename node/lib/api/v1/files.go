@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -100,11 +101,20 @@ func HTTPUploadFile(h *Handler) httpFunc {
 			name = name[:255]
 		}
 
+		// a restart cuts the body off: the read deadline fails a read that's
+		// blocked waiting on the client, which the context alone wouldn't
+		defer context.AfterFunc(h.closing, func() {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		})()
+
 		start := time.Now()
 		m, err := store.Put(r.Context(), h.files, name, "upload", r.Body)
 		var tooBig *http.MaxBytesError
 		switch {
 		case err == nil:
+		case h.closing.Err() != nil: // restarting (first: the cut-off read also cancels r's context); Put already cleaned up
+			writeError(w, http.StatusServiceUnavailable, "upload canceled: the node is restarting")
+			return
 		case r.Context().Err() != nil: // client went away; Put already cleaned up
 			return
 		case errors.As(err, &tooBig) || errors.Is(err, store.ErrTooLarge):

@@ -20,18 +20,22 @@ func main() {
 	}
 	ctx, unhook := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer unhook()
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
 	watch := a.watcher()
-	go watch.Run(ctx)
+	go watch.Run(watchCtx)
 
 	recOpts := a.config.MidiDevice.Recording.RecorderOptions()
-	n, err := node.New(a.out, a.in, recOpts, a.config.HttpConfig, watch.Check)
+	n, err := node.New(a.out, a.in, recOpts, a.config.HttpConfig, watch)
 	if err != nil {
 		a.shutdown(nil)
 		log.Fatal(err)
 	}
 	served := make(chan error, 1)
+	var restart <-chan struct{} // nil without HTTP: never fires
 	if n != nil {
 		go func() { served <- n.Start() }()
+		restart = n.Restarts()
 	}
 	log.Println("Node Ready")
 
@@ -39,12 +43,32 @@ func main() {
 	case <-ctx.Done():
 		unhook() // default signal handling again: a second Ctrl-C kills at once
 		log.Println("shutting down (Ctrl-C again to force)")
+	case <-restart:
+		unhook()
+		log.Println("restarting (Ctrl-C to abort)")
+		stopWatch()
+		n.CancelUploads()
+		a.shutdown(n)
+		err := reexec()
+		log.Fatalf("restart: %v", err) // only reached if exec failed
 	case err := <-served: // e.g. the port was taken
 		log.Printf("http server stopped: %v", err)
 		a.shutdown(n)
 		os.Exit(1) // a failure, so a supervisor (systemd) sees it
 	}
+	stopWatch()
 	a.shutdown(n)
+}
+
+// replaces this process with a fresh run of the same binary: same pid (systemd
+// and docker keep tracking it), args, environment, working directory and
+// stdio. Everything else Go opened is close-on-exec. Returns only on failure
+func reexec() error {
+	exe, err := os.Executable() // the new binary, if it was replaced on disk
+	if err != nil {
+		return err
+	}
+	return syscall.Exec(exe, os.Args, os.Environ())
 }
 
 // order: HTTP, player (notes released), a running recording (saved), then the
