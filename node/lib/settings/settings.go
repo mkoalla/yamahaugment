@@ -191,7 +191,7 @@ func (c *Config) LaunchDriverRuntime() (out drivers.Out, stop func() error, err 
 		}
 		return out, func() error { return nil }, nil
 	case FluidSynth:
-		port = "fluidsynth"
+		port = c.OutPortName()
 		args := append(
 			[]string{"-q", "-p", port, "-a", dc.Audio, "-m", dc.MIDI},
 			dc.SoundFonts...,
@@ -288,6 +288,15 @@ func Decode(path string, conf *Config) (toml.MetaData, error) {
 		}
 	}
 	return md, nil
+}
+
+// the substring the out port is found by: driver.port-name, or the name the
+// fluidsynth runtime registers its port under
+func (c *Config) OutPortName() string {
+	if c.Main.Runtime == FluidSynth {
+		return "fluidsynth"
+	}
+	return c.Driver.PortName
 }
 
 // nil, nil when no input is configured (recording off)
